@@ -56,6 +56,15 @@ use invented demo data.
 - **Docker**, used by CodeCome's sandboxes (the installer can install the distribution's package).
 - For model phases: an API key (e.g. Anthropic) and/or a local model server (e.g. Ollama), as
   CodeCome itself needs.
+  - **Going local-only?** Phases 1-3 (recon, hypotheses, counter-analysis) are mostly reading and
+    summarizing - a small model (around 8-9B, quantized) can be enough, if slow on CPU. Phases 4-5
+    (validation, exploit) need a model confident with sustained tool-use/agentic loops and a
+    generous context window (prompts routinely pass 15-20k tokens with evidence attached) - a
+    model too small for that will not just be slower, it may simply fail to finish the job. As a
+    rough floor: 8GB+ of VRAM (or unified memory) for an 8-9B model at Q4 quantization, more for
+    anything larger; a GPU helps a lot but CPU-only works, just much slower (tens of minutes per
+    phase instead of a few). However much you have, test with a throwaway audit before relying on
+    it for a real one.
 
 ## Install
 

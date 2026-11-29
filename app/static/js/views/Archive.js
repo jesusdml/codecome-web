@@ -7,6 +7,7 @@ import { t, errText } from "/static/js/i18n.js";
 import { usePoll } from "/static/js/poll.js";
 import { STATUSES, chip } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
+import { modelIdLabel } from "/static/js/profiles.js";
 
 // Archive: the history of archived audits, read from the worker's unencrypted cards.
 // Archiving lives in Settings; here admins can download an archive or RESCUE it into an empty
@@ -90,7 +91,7 @@ export function Archive() {
         <td class="small">${t("archive.files", { n: a.files ?? "?" })} · ${size(a.bytes)}
           <div class="mut">${t("archive.encrypted", { size: size(a.size) })}</div></td>
         <td class="mono small">${a.cost_usd == null ? "—" : "$" + a.cost_usd.toFixed(2)}
-          ${a.models && a.models.length ? html`<div class="mut models">${a.models.join(" · ")}</div>` : null}</td>
+          ${a.models && a.models.length ? html`<div class="mut models">${a.models.map(modelIdLabel).join(" · ")}</div>` : null}</td>
         <td class="actions">${d.can_rescue && html`<button class="btn small primary" disabled=${!d.workspace_empty}
             title=${d.workspace_empty ? t("rescue.hint_short") : t("rescue.not_empty")} onClick=${() => setRescuing(a)}>
             <${Icon} name="box" /> ${t("rescue.btn")}</button> `}

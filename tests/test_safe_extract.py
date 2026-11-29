@@ -181,6 +181,19 @@ def test_bad_names_zip(tmp_path, name):
     fails("bad_name", raw_zip(tmp_path / "a.zip", [("ok", b"1", 0o100644), (name, b"2", 0o100644)]), tmp_path)
 
 
+@pytest.mark.parametrize("name", ["proj/.git/config", "proj/.git/hooks/post-checkout", ".hg/hgrc",
+                                   "a/.svn/entries", ".bzr/branch/branch.conf"])
+def test_vcs_metadata_refused_tar(tmp_path, name):
+    # CC-0003: a planted .git/config (core.fsmonitor etc.) survives the extractor and runs
+    # attacker commands the moment an agent runs `git status` inside the extracted tree.
+    fails("vcs_metadata", make_tgz(tmp_path / "a.tgz", [reg("proj/ok"), reg(name)]), tmp_path)
+
+
+@pytest.mark.parametrize("name", [".git/config", ".hg/hgrc"])
+def test_vcs_metadata_refused_zip(tmp_path, name):
+    fails("vcs_metadata", raw_zip(tmp_path / "a.zip", [("ok", b"1", 0o100644), (name, b"2", 0o100644)]), tmp_path)
+
+
 def test_deep_path_refused(tmp_path):
     fails("bad_name", make_tgz(tmp_path / "a.tgz", [reg("/".join(["d"] * 70))]), tmp_path)
 
@@ -225,6 +238,40 @@ def test_zip_bomb_ratio(tmp_path):
 def test_tgz_bomb_ratio(tmp_path):
     a = make_tgz(tmp_path / "bomb.tgz", [reg("zeros", b"\x00" * (4 * 1024 * 1024))])
     fails("ratio", a, tmp_path, limits=Limits(ratio_floor=1024 * 1024))
+
+
+class _ZeroFile:
+    """Yields `n` zero bytes on read() without allocating them all at once - gzip compresses a
+    long run of zeros to almost nothing, which is exactly the declared-size bomb this is for."""
+
+    def __init__(self, n):
+        self.left = n
+
+    def read(self, size=-1):
+        n = self.left if size < 0 else min(size, self.left)
+        self.left -= n
+        return b"\x00" * n
+
+
+def make_declared_size_bomb(path, name, declared_size):
+    # CC-0002: a real gzip bomb - the tar header's declared size matches what was actually
+    # written (a long run of zeros), but gzip compresses that run ~1000:1, so the archive ON DISK
+    # stays tiny while the declared/inflated size is huge.
+    with tarfile.open(path, "w:gz", compresslevel=9) as tf:
+        ti = tarfile.TarInfo(name)
+        ti.size = declared_size
+        tf.addfile(ti, _ZeroFile(declared_size))
+    return path
+
+
+def test_tgz_declared_size_bomb_rejected_without_inflating(tmp_path):
+    # CC-0002: a tar header declaring a huge size, with a tiny real (gzip-compressed) body, must
+    # be rejected from the declared size alone during the pass-1 header walk - not only after
+    # (attempting to) write hundreds of MiB that were never really there.
+    a = make_declared_size_bomb(tmp_path / "bomb.tgz", "huge", declared_size=50 * 1024 * 1024)
+    fails("too_large", a, tmp_path, limits=Limits(max_total=1_000_000))
+    b = make_declared_size_bomb(tmp_path / "bomb2.tgz", "huge", declared_size=50 * 1024 * 1024)
+    fails("too_large", b, tmp_path, limits=Limits(max_file=1_000_000))
 
 
 def test_not_archive_by_magic(tmp_path):

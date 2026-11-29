@@ -11,6 +11,7 @@ builds DOM nodes from the tree (no innerHTML). Files are opened without followin
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -159,7 +160,12 @@ def parse_cast(raw: bytes) -> dict:
     if not isinstance(head, dict) or head.get("version") != 2:
         raise DocError("doc_unreadable")
     limit = head.get("idle_time_limit")
-    limit = float(limit) if isinstance(limit, (int, float)) and limit > 0 else None
+    try:
+        limit = float(limit) if isinstance(limit, (int, float)) and limit > 0 else None
+    except OverflowError:  # CC-0004: an oversized int limit must not 500 the renderer
+        limit = None
+    if limit is not None and not math.isfinite(limit):
+        limit = None
     events, last_raw, clock = [], 0.0, 0.0
     for line in lines[1:]:
         if len(events) >= CAST_EVENTS_MAX:
@@ -167,7 +173,9 @@ def parse_cast(raw: bytes) -> dict:
         try:
             t, kind, data = json.loads(line)
             t = float(t)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):  # CC-0004: huge ints overflow float()
+            continue
+        if not math.isfinite(t):  # CC-0004: NaN/Infinity timestamps must not reach the renderer
             continue
         if kind != "o" or not isinstance(data, str):
             continue  # input echoes, markers and resizes are not shown

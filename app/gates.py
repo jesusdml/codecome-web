@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -82,7 +83,7 @@ class GateRunner:
         if hit and self._clock() - hit[0] < (self.ttl if max_age is None else max_age):
             return hit[1]
         script = self.root / "tools" / "gate-check.py"
-        if not script.is_file():
+        if not script.is_file() or not self._trusted(script):
             res = GateResult(False, error="missing")
         else:
             argv = [self.python, str(script), key] + ([finding] if finding else [])
@@ -95,6 +96,24 @@ class GateRunner:
                 res = GateResult(False, error="failed_to_run")
         self._cache[ck] = (self._clock(), res)
         return res
+
+    @staticmethod
+    def _trusted(script: Path) -> bool:
+        """Defence in depth against CC-0001: refuse a gate script an agent/worker could have
+        planted or swapped - not group/world-writable, not a symlink, owned by root or by the
+        web process itself. This narrows but does not close the hole: the real fix is to stop
+        running workspace-writable code from the web process at all (see docs/TODO.md)."""
+        try:
+            st = script.lstat()
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return False
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return False
+        if st.st_uid not in (0, os.getuid()):
+            return False
+        return True
 
 
 PLACEHOLDERS = (".gitkeep", ".keep")  # an "empty" src/ kept in git still counts as empty

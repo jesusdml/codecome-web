@@ -20,25 +20,61 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   - API keys, **write-only**: sent to the worker through a one-shot secret and stored in its own
     0600 file; the web only shows "set, ends in …, date" and can never read a key back;
   - web users and administrators, model prices;
+  - **model configuration as a real screen** (add/edit/remove models, profiles and per-phase
+    overrides, including triggering a local Ollama model's own setup step) instead of hand-editing a
+    file over SSH;
   - a read-only "System" panel with what the installer decided (paths, users, port).
 - **Delete archived audits** from the Archive screen (admin only, typed confirmation, cannot be undone).
 - **Totals across all audits** for administrators: cost, tokens, cache savings and machine time of
   the current, archived and discarded audits, per project and per month.
+- Fixes: uploading code keeps `codecome.yml`'s owner and permissions; old `http://` links lead to
+  `https://`; models always shown by their catalogue name.
 
-## v1.3 — Plans and code from git
+## v1.3 — From proof to vaccine
 
-- **Code from a git repository** as an alternative to uploading an archive: the admin gives the URL
-  and a branch, tag or commit, plus the new audit's name; the worker clones it into an empty `src/`
-  (shallow; no submodules, hooks or LFS fetched implicitly; size caps like uploads). Private
-  repositories with a read-only deploy key or token, stored write-only like the API keys. The commit
-  that was audited is recorded with the audit and shown in the report.
+A proven vulnerability comes with a **temporary shield** while it is being fixed.
+
+- **Validated detection signatures** generated from each exploit: **Suricata/Snort** (network),
+  **ModSecurity/Coraza** (WAF), **Sigma** (logs) and **YARA** (when the exploit drops or uploads a
+  file). Tied to the exact endpoint and parameter, not to a whole class of attacks.
+- **Proven in the sandbox like the exploit:** the rule must fire on the exploit, must stay silent on
+  normal traffic, and is tried against variants (encodings, case, spacing) to report how easy it is
+  to evade.
+- **In the report**, a "Temporary mitigations" section (always with "this does not replace the fix");
+  **in the matrix**, a "contained" mark next to "exploited"; **download** the rules ready to deploy.
+- **Code from a git repository** as an alternative to uploading an archive: URL plus branch, tag or
+  commit, and the new audit's name; the worker clones it into an empty `src/` (shallow; no
+  submodules, hooks or LFS fetched implicitly; size caps like uploads). Private repositories with a
+  read-only deploy key or token, stored write-only. The audited commit is recorded and shown in the
+  report.
+
+## v1.4 — Automatic containment
+
+- **Send a validated signature to a SOAR**, starting with **Torq**: a generic outgoing webhook with
+  Torq as the first template (the same mechanism can serve Tines, XSOAR or Splunk SOAR), so a
+  workflow can deploy the rule to the WAF/IPS, open a ticket and notify.
+- **Always with a human in the loop:** an admin-only "Send to Torq" per finding after reviewing the
+  rule and its validation (or approval inside the Torq workflow); a bad rule in an IPS can block
+  legitimate traffic.
+- **Minimum data out:** finding id, severity, CWE, service, endpoint and parameter, the rules and
+  their validation, a link to the report; never the full exploit. Sent by the worker; the endpoint
+  and token are stored write-only.
+- **Traceability:** every send is recorded (who, when, rule version, the SOAR's answer) and shows in
+  the report as "temporary mitigation deployed".
+
+## v1.5 — Plans and automation
+
 - **One engine for "launch 1 → 3" and "automate 4 · 5":** an ordered list of steps the worker takes
   one by one, each checked (gates, launch reasons) when it is about to run; a failure or a model
-  refusal stops the plan and says so; one-click stop; live spend and an estimate before starting.
+  refusal stops the plan and says so; one-click stop; live spend, a spend cap and an estimate before
+  starting.
 - **Select / skip per finding** for phases 4 and 5, so fifty findings do not mean fifty clicks.
 - **"Next run"** next to "Last run" on each phase, showing the model it would use.
 - **Refusals:** detect when a model refuses a phase and offer to retry it on another profile (for
   example a local model reserved for validation and exploitation).
+- **Spend cap with a hard and a soft limit:** warn on repeated attempts at the same step, not just on
+  total spend; a hard limit blocks any new job once the plan's cap is reached; a soft limit stops the
+  *next* step but lets the job already running finish, instead of leaving it half-done.
 - Smaller: "done" chips in the matrix open their job; going back from a job returns to the Journey;
   the Jobs tab becomes a debug view.
 
@@ -48,9 +84,16 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   phase, findings and cost per project, and a project selector on the home page.
 - A safe inventory of uploaded code (what would be built or executed, secrets, text aimed at the
   agent) shown before phase 1 can run.
+- An executive presentation view of the report - the same findings, read as a deck, not a technical
+  document - downloadable as a slide deck.
+- A configurable template for the PDF report: cover page, logo, document fields (version, auditor,
+  client, date, confidentiality marking) - also downloadable as .docx with the same template, for
+  hand-editing before handing it to a client.
 - Parallel runs with several workers and caps (sandbox resources, API rate limits, spend).
 
 ## Later
 
 - Other distributions (dnf) and a Docker Compose install.
 - Section 4 of "How it works" (the web's own architecture and security boundaries).
+- If CodeCome adds detection signatures as a phase of its own, v1.3's web-side generation steps
+  aside in favour of it.

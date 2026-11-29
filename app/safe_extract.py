@@ -80,6 +80,11 @@ def detect(path: Path) -> str:
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
 
+# Version-control metadata is never legitimate audit content and can execute commands when a
+# tool later runs inside src/ (e.g. git core.fsmonitor / hooksPath / filter.*.smudge). Reject any
+# entry that contains such a component. (CC-0003)
+_VCS_METADATA = frozenset({".git", ".hg", ".svn", ".bzr"})
+
 
 def clean_name(raw: str, limits: Limits) -> tuple[str, ...]:
     """Archive entry name -> tuple of path components, or ExtractError('bad_name')."""
@@ -96,6 +101,8 @@ def clean_name(raw: str, limits: Limits) -> tuple[str, ...]:
     for p in parts:
         if p == ".." or len(p.encode("utf-8", "surrogateescape")) > limits.max_component or any(ord(c) < 32 for c in p):
             raise ExtractError("bad_name", repr(raw[:200]))
+        if p in _VCS_METADATA:
+            raise ExtractError("vcs_metadata", repr(raw[:200]))
     return parts
 
 
@@ -311,9 +318,19 @@ def _extract_tgz(archive, staging, limits, strip_root, roots, compressed) -> Rep
     try:
         with tarfile.open(archive, mode="r:gz") as tf:
             entries = []
+            declared = 0  # CC-0002: bound the cumulative declared size during pass 1 itself -
+            # advancing `for m in tf` to the NEXT header already inflates the CURRENT member's
+            # body (TarFile.next() seeks the gzip stream), so a huge declared size must be
+            # rejected here, before that happens, not only later once the bytes are written.
             for m in tf:  # pass 1: headers only
                 e = _tar_entry(m, limits)
                 if e is not None:
+                    if not e.is_dir:
+                        if e.size > limits.max_file:
+                            raise ExtractError("too_large", "/".join(e.parts))
+                        declared += e.size
+                        if declared > limits.max_total:
+                            raise ExtractError("too_large")
                     entries.append(e)
                 if len(entries) > limits.max_entries:
                     raise ExtractError("too_many_entries")

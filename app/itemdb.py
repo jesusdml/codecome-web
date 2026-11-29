@@ -8,6 +8,7 @@ Findings are Markdown files with a YAML header, stored in
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,38 @@ import yaml
 STATUSES = ("PENDING", "CONFIRMED", "EXPLOITED", "REJECTED", "DUPLICATE")
 ID_RE = re.compile(r"^CC-\d{1,6}$")
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
+FINDING_MAX = 2 * 1024 * 1024  # CC-0004: a finding is tens of KB; refuse anything absurd
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """CC-0004: YAML anchors/aliases let a few hundred bytes expand exponentially once
+    FastAPI's (non-memoising) JSON encoder walks the shared nodes - refuse them outright."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.events.AliasEvent):
+            raise yaml.YAMLError("aliases are not allowed")
+        return super().compose_node(parent, index)
+
+
+def _json_safe(v, *, max_len=500, _depth=0):
+    """CC-0004: coerce a YAML-parsed value to something FastAPI's strict JSON renderer
+    (allow_nan=False) can always serialise - never a bare NaN/Infinity, never unbounded.
+    Aliases are already refused at parse time (_NoAliasLoader), so recursion depth here is
+    bounded by the actual file content, capped at FINDING_MAX bytes."""
+    if _depth > 20:
+        return None
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {str(k)[:max_len]: _json_safe(x, max_len=max_len, _depth=_depth + 1)
+                for k, x in list(v.items())[:200]}
+    if isinstance(v, list):
+        return [_json_safe(x, max_len=max_len, _depth=_depth + 1) for x in v[:200]]
+    return str(v)[:max_len]
 
 
 class FindingNotFound(Exception):
@@ -35,19 +68,24 @@ class Finding:
     body: str
 
     def summary(self) -> dict:
+        files = self.meta.get("files")
+        files = [_json_safe(x, max_len=300) for x in files[:200]] if isinstance(files, list) else []
         return {
             "id": self.id,
             "status": self.status,
-            "title": self.meta.get("title", ""),
-            "severity": self.meta.get("severity", ""),
-            "confidence": self.meta.get("confidence", ""),
-            "category": self.meta.get("category", ""),
-            "files": self.meta.get("files") or [],
+            "title": _json_safe(self.meta.get("title", "")),
+            "severity": _json_safe(self.meta.get("severity", "")),
+            "confidence": _json_safe(self.meta.get("confidence", "")),
+            "category": _json_safe(self.meta.get("category", "")),
+            "files": files,
             "updated_at": str(self.meta.get("updated_at", "")),
         }
 
     def detail(self) -> dict:
-        return {**self.summary(), "meta": self.meta, "body": self.body}
+        # CC-0004: the raw meta can hold any YAML value (NaN, oversized ints/strings/nesting);
+        # _json_safe makes it safe for FastAPI's strict (allow_nan=False) renderer while keeping
+        # the structure (CVSS block, CWE list, etc.) that the report/detail view expects.
+        return {**self.summary(), "meta": _json_safe(self.meta), "body": self.body}
 
 
 def validate_id(finding_id: str) -> str:
@@ -58,10 +96,12 @@ def validate_id(finding_id: str) -> str:
 
 
 def _parse(path: Path, status: str) -> Finding:
+    if path.stat().st_size > FINDING_MAX:  # CC-0004: no cap before meant any size would be read
+        raise yaml.YAMLError("finding_too_large")
     text = path.read_text(encoding="utf-8")
     m = _FRONTMATTER_RE.match(text)
     if m:
-        meta = yaml.safe_load(m.group(1)) or {}
+        meta = yaml.load(m.group(1), Loader=_NoAliasLoader) or {}  # CC-0004: no YAML aliases
         body = m.group(2)
     else:
         meta, body = {}, text

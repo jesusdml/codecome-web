@@ -16,6 +16,15 @@ export const hasProfiles = () => PROF !== null;
 export const selectedProfile = () => selected;
 export const modelLabel = name => (MODELS.find(m => m.name === name) || {}).label || name;
 export const isLocal = name => !!(MODELS.find(m => m.name === name) || {}).local;
+// A model id as opencode reports it ("anthropic/claude-sonnet-5-5") -> the catalogue's label ("Sonnet 5.5")
+// when one matches by name ("sonnet-5-5" at the end of the id); otherwise the bare id, never hidden.
+const slug = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+export function modelIdLabel(raw) {
+  const id = String(raw || "").split("/").pop();
+  const sid = slug(id);
+  const hit = MODELS.find(m => m.name === id || (slug(m.label) && (sid === slug(m.label) || sid.endsWith("-" + slug(m.label)))));
+  return hit ? hit.label : id;
+}
 function profileDefault(phase) {
   const p = PROF && PROF.list.find(x => x.name === selected);
   return p && p.models ? p.models[phase] : null;
@@ -28,7 +37,7 @@ export const pickedModel = phase => profileDefault(phase);
 export function ModelPick({ phase, used, locked }) {
   if (!PROF) return null;
   const cur = pickedModel(phase);
-  const usedTxt = locked && used ? used.split("/").pop() : null;
+  const usedTxt = locked && used ? modelIdLabel(used) : null;
   const local = !usedTxt && isLocal(cur);
   return html`<span class=${"mpick locked" + (local ? " local" : "")}
       title=${local ? t("settings.local_warn") : (usedTxt ? t("model.used", { model: usedTxt }) : t("model.label"))}>

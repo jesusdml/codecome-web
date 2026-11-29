@@ -22,6 +22,11 @@ COOKIE = "cc_session"
 SESSION_TTL = 8 * 3600
 MAX_FAILS = 5
 LOCKOUT_S = 300
+# CC-0005: the per-(ip,user) lockout key is attacker-controlled (a fresh username per request
+# keeps it unlocked forever), so a per-IP cap - independent of which username was tried - is
+# checked first and short-circuits before the expensive scrypt call.
+IP_MAX_FAILS = 50
+MAX_TRACKED = 100_000  # upper bound on the lockout table size, so a flood cannot grow it forever
 
 
 def hash_password(password: str) -> str:
@@ -74,6 +79,7 @@ class Auth:
         self.secure_cookie = secure_cookie
         self._now = now
         self._fails: dict[str, tuple[int, float]] = {}
+        self._ip_fails: dict[str, tuple[int, float]] = {}
 
     @classmethod
     def from_env(cls, data_dir: Path) -> "Auth":
@@ -88,7 +94,20 @@ class Auth:
     def _key(self, ip: str, user: str) -> str:
         return f"{ip}|{user}"
 
+    def _sweep(self, table: dict[str, tuple[int, float]]) -> None:
+        """CC-0005: bound the lockout tables - drop entries whose window has fully elapsed
+        once a table grows past MAX_TRACKED, so an unbounded-username flood cannot grow it
+        forever (it was previously never evicted)."""
+        if len(table) <= MAX_TRACKED:
+            return
+        now = self._now()
+        for k in [k for k, (_, until) in table.items() if now >= until]:
+            table.pop(k, None)
+
     def locked(self, ip: str, user: str) -> bool:
+        n_ip, until_ip = self._ip_fails.get(ip, (0, 0.0))
+        if n_ip >= IP_MAX_FAILS and self._now() < until_ip:
+            return True  # CC-0005: per-IP cap, independent of the (attacker-chosen) username
         n, until = self._fails.get(self._key(ip, user), (0, 0.0))
         return n >= MAX_FAILS and self._now() < until
 
@@ -98,6 +117,12 @@ class Auth:
         if until and self._now() >= until:
             n = 0
         self._fails[k] = (n + 1, self._now() + LOCKOUT_S)
+        n_ip, until_ip = self._ip_fails.get(ip, (0, 0.0))
+        if until_ip and self._now() >= until_ip:
+            n_ip = 0
+        self._ip_fails[ip] = (n_ip + 1, self._now() + LOCKOUT_S)
+        self._sweep(self._fails)
+        self._sweep(self._ip_fails)
 
     def check_login(self, ip: str, user: str, password: str) -> bool:
         if self.locked(ip, user):
@@ -125,7 +150,10 @@ class Auth:
             return None
         payload_s, sig = token.rsplit(".", 1)
         payload = payload_s.encode()
-        if not hmac.compare_digest(self._sign(payload), sig):
+        # CC-0005 hardening note: compare as bytes, not str - hmac.compare_digest(str, str)
+        # raises TypeError on a non-ASCII signature, which a client fully controls (an
+        # unhandled exception on an unauthenticated route is an availability bug).
+        if not hmac.compare_digest(self._sign(payload).encode(), sig.encode("utf-8", "replace")):
             return None
         try:
             data = json.loads(base64.urlsafe_b64decode(payload))

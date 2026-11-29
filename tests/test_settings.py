@@ -135,3 +135,20 @@ def test_auditors_cannot_pick_another_profile(api, monkeypatch, tmp_path):
     assert r.status_code == 403 and r.json()["detail"]["code"] == "profile_forbidden"
     assert api.post("/api/jobs", json={"action": "phase-1"}).status_code == 201    # the active one
     assert main.jobs.list_jobs(None)[0]["profile"] == "api"
+
+
+def test_auditors_cannot_pick_another_model(api, monkeypatch, tmp_path):
+    # CC-0006: models are an admin decision too, same as the profile - a non-admin crafting
+    # body.model (the SPA never sends it) must be refused, never silently honoured.
+    from app.itemdb import ItemDB
+    from app.jobs import JobDB
+    monkeypatch.setattr(main, "ADMINS", {"ana"})
+    monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "db", ItemDB(tmp_path))
+    login(api, "bob")
+    r = api.post("/api/jobs", json={"action": "phase-1", "model": "strong"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "model_forbidden"
+    assert api.post("/api/jobs", json={"action": "phase-1"}).status_code == 201  # no model: fine
+    login(api, "ana")  # an admin may still choose a model - never model_forbidden for an admin
+    r2 = api.post("/api/jobs", json={"action": "phase-1", "model": "strong"})
+    assert r2.status_code != 403

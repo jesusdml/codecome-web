@@ -117,3 +117,23 @@ def test_api_assume_needs_same_origin(api):
     api.post("/api/login", json={"username": "ana", "password": PW})
     r = api.post("/api/findings/CC-0001/assume", json={"phase": "4", "reason": "x"}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403 and main.jobs.marks() == {}
+
+
+def test_assume_and_unassume_are_admin_only(monkeypatch, tmp_path):
+    # CC-0006 (b)/(c), decided 2026-11-29: assuming/unassuming a finding is now an admin-only
+    # decision, same shape as model/profile.
+    root = tmp_path / "ws"
+    finding(root, "PENDING", "CC-0001")
+    monkeypatch.setattr(main, "db", ItemDB(root))
+    monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW), "bob": hash_password(PW)}, b"k" * 32))
+    monkeypatch.setattr(main, "ADMINS", {"ana"})
+    c = TestClient(main.app)
+    c.post("/api/login", json={"username": "bob", "password": PW})
+    r = c.post("/api/findings/CC-0001/assume", json={"phase": "4", "reason": "x"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "assume_forbidden"
+    assert c.delete("/api/findings/CC-0001/assume/4").status_code == 403
+    assert main.jobs.marks() == {}
+    c.post("/api/login", json={"username": "ana", "password": PW})  # admin: both still work
+    assert c.post("/api/findings/CC-0001/assume", json={"phase": "4", "reason": "x"}).status_code == 200
+    assert c.delete("/api/findings/CC-0001/assume/4").status_code == 200

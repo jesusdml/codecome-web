@@ -1,4 +1,5 @@
 {
+  "_note": "Local Ollama models (qwen-local, lynx-local below) point to a CUSTOM-TAGGED model, not the bare pulled tag - Ollama defaults new models to a small context window (often 4096), which is nowhere near enough for phases 4/5's agentic PoC work (prompts routinely exceed that). Create the tag once with a bigger num_ctx, e.g.: `ollama create lynx-alpha:32k -f Modelfile` where Modelfile is `FROM hf.co/alphalabz/LYNX-ALPHA-GGUF:Q4_K_M` + `PARAMETER num_ctx 32768`. Then add a matching entry under provider.local-ollama.models in config/opencode.json (CodeCome's own config, not this file) with the same tag and a `limit.context` matching num_ctx - opencode keeps its own allowlist of models per provider, independent of `ollama list`, so a new tag is invisible to it otherwise. Hardware: see README.md 'Requirements' - a model too small/quantized can run out of steam on phases 4/5 specifically (sustained agentic tool-use), not just be slow; test with a throwaway audit first.",
   "default": "mock",
   "profiles": {
     "mock": {
@@ -75,7 +76,7 @@
         "5"
       ],
       "env": {
-        "CODECOME_MODEL": "local-ollama/hf.co/alphalabz/LYNX-ALPHA-GGUF:Q4_K_M"
+        "CODECOME_MODEL": "local-ollama/lynx-alpha:32k"
       }
     },
     "mock": {

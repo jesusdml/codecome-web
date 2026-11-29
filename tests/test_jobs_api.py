@@ -56,6 +56,39 @@ def test_create_finding_phase_ok_and_duplicate(c):
     assert c.post("/api/jobs", json={"action": "phase-4", "finding": "CC-0001"}).status_code == 409
 
 
+def test_momentary_finding_busy_self_heals_without_a_409(c, monkeypatch):
+    # The avoidable-409 fix: launch_reasons sees a sub-second-stale snapshot where a DIFFERENT
+    # job for the same finding is still "running" right as it is about to close. A launch right
+    # at that handoff should retry briefly and succeed, not bounce with a needless 409.
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)  # keep the test fast
+    with main.jobs._conn() as cx:
+        cx.execute("INSERT INTO jobs(action,finding,status,requested_by,created_at) VALUES(?,?,?,?,?)",
+                   ("phase-4", "CC-0002", "running", "ana", 1.0))
+    real_list_jobs, calls = main.jobs.list_jobs, []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) >= 3:  # simulate the busy job finally closing, right before the 3rd check
+            with main.jobs._conn() as cx:
+                cx.execute("UPDATE jobs SET status='done' WHERE action='phase-4' AND finding='CC-0002'")
+        return real_list_jobs(*a, **kw)
+
+    monkeypatch.setattr(main.jobs, "list_jobs", flaky)
+    r = c.post("/api/jobs", json={"action": "phase-5", "finding": "CC-0002"})  # CC-0002 is CONFIRMED
+    assert r.status_code == 201 and len(calls) >= 3
+
+
+def test_genuinely_busy_finding_still_gets_a_409(c, monkeypatch):
+    # The retry must not mask a finding that is actually, persistently busy.
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    with main.jobs._conn() as cx:
+        cx.execute("INSERT INTO jobs(action,finding,status,requested_by,created_at) VALUES(?,?,?,?,?)",
+                   ("phase-4", "CC-0002", "running", "ana", 1.0))
+    r = c.post("/api/jobs", json={"action": "phase-5", "finding": "CC-0002"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "launch_blocked"
+    assert r.json()["detail"]["params"]["reasons"] == [{"code": "finding_busy", "params": {"id": 1, "action": "phase-4"}}]
+
+
 def test_cross_origin_post_blocked(c):
     r = c.post("/api/jobs", json={"action": "phase-1"}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403
@@ -74,6 +107,26 @@ def test_cancel(c):
     assert c.get(f"/api/jobs/{jid}").json()["job"]["status"] == "cancelled"
     assert c.post(f"/api/jobs/{jid}/cancel").status_code == 409
     assert c.post(f"/api/jobs/{jid}/cancel", headers={"Origin": "http://evil.example"}).status_code == 403
+
+
+def test_cancel_is_admin_only(monkeypatch, tmp_path):
+    # CC-0006 (b)/(c), decided 2026-11-29: cancelling a job - including another user's - is now
+    # an admin-only decision, same shape as model/profile/assume.
+    monkeypatch.setattr(main, "db", ItemDB(FIX))
+    monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW), "bob": hash_password(PW)}, b"k" * 32))
+    monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(main, "ADMINS", {"ana"})
+    (tmp_path / "logs").mkdir()
+    cl = TestClient(main.app)
+    cl.post("/api/login", json={"username": "ana", "password": PW})
+    jid = cl.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
+    cl.post("/api/login", json={"username": "bob", "password": PW})
+    r = cl.post(f"/api/jobs/{jid}/cancel")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "cancel_forbidden"
+    assert cl.get(f"/api/jobs/{jid}").json()["job"]["status"] == "queued"  # untouched
+    cl.post("/api/login", json={"username": "ana", "password": PW})
+    assert cl.post(f"/api/jobs/{jid}/cancel").status_code == 200  # admin: works, even on bob's job
 
 
 def _finished_job(c, tmp_path, text: bytes):

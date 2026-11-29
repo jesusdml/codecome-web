@@ -59,6 +59,43 @@ def test_lockout_expires(monkeypatch):
     assert c.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
 
 
+def test_per_ip_lockout_defeats_unique_username_flood(monkeypatch):
+    # CC-0005: the per-(ip,user) key is attacker-controlled (a fresh username per request never
+    # repeats), so a flood of distinct usernames from one IP must still get capped by IP alone.
+    from app.auth import IP_MAX_FAILS
+    c, a = make(monkeypatch)
+    for i in range(IP_MAX_FAILS):
+        assert c.post("/api/login", json={"username": f"nobody{i}", "password": "x"}).status_code == 401
+    r = c.post("/api/login", json={"username": "ana", "password": PW})
+    assert r.status_code == 429  # a never-before-seen username is now locked out too
+    assert len(a._fails) > 0 and len(a._ip_fails) > 0
+
+
+def test_fails_table_is_swept_once_entries_expire(monkeypatch):
+    # CC-0005: previously _fails grew forever (never evicted). Once a table passes MAX_TRACKED
+    # and some entries' lockout window has elapsed, those stale entries must be dropped.
+    from app.auth import MAX_TRACKED
+    t = [1000.0]
+    _, a = make(monkeypatch, now=lambda: t[0])
+    for i in range(MAX_TRACKED + 50):
+        a._fail("1.2.3.4", f"u{i}")
+    before = len(a._fails)
+    t[0] += 301  # every entry above is now past its LOCKOUT_S window
+    a._fail("1.2.3.4", "trigger-a-sweep")
+    assert len(a._fails) < before  # swept, not left to grow forever
+
+
+def test_non_ascii_cookie_signature_is_rejected_not_a_500(monkeypatch):
+    # CC-0005 hardening note: a client-controlled non-ASCII cookie signature must not raise
+    # TypeError inside hmac.compare_digest(str, str). Exercised at the Auth level: the HTTP test
+    # client itself refuses to send a non-ASCII header, same as a real browser would - the
+    # vulnerable byte arrives already decoded as a Latin-1-range str by the ASGI server.
+    _, a = make(monkeypatch)
+    tok = a.make_token("ana")
+    payload, _ = tok.rsplit(".", 1)
+    assert a.read_token(payload + ".ééé") is None  # must not raise
+
+
 def test_tampered_cookie_rejected(monkeypatch):
     c, a = make(monkeypatch)
     tok = a.make_token("ana")

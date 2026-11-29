@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
 import json
+import math
 import os
 
 import pytest
@@ -136,6 +137,20 @@ def test_finding_detail_carries_a_safe_tree_and_recording_flag(api, monkeypatch,
     assert '"t": "script"' not in json.dumps(d["tree"]) and "<script>" in json.dumps(d["tree"])
 
 
+def test_oversized_finding_body_is_422_not_500(api, monkeypatch, tmp_path):
+    # CC-0004: get_finding() must catch md_tree()'s DocError, not let it 500 the view.
+    from app.itemdb import ItemDB
+    root = tmp_path / "ws"
+    f = root / "itemdb" / "findings" / "EXPLOITED" / "CC-0002-x.md"
+    f.parent.mkdir(parents=True)
+    body = "\n".join(f"- item {i}" for i in range(60_000))
+    f.write_text(f'---\nid: "CC-0002"\ntitle: "x"\nstatus: "EXPLOITED"\n---\n\n{body}\n')
+    monkeypatch.setattr(main, "db", ItemDB(root))
+    api.post("/api/login", json={"username": "ana", "password": PW})
+    r = api.get("/api/findings/CC-0002")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "doc_too_large"
+
+
 # ---------- exploit recording (asciicast v2) ----------
 from app.docs import CLEAR, ERASE_LINE, parse_cast  # noqa: E402
 
@@ -169,6 +184,23 @@ def test_cast_needs_a_v2_header(head):
 def test_cast_absurd_sizes_are_clamped():
     d = parse_cast(cast([0, "o", "x"], head={"version": 2, "width": 99999, "height": -1}))
     assert (d["width"], d["height"]) == (100, 30)
+
+
+def test_cast_non_finite_or_overflowing_timestamps_are_skipped():
+    # CC-0004: Infinity/NaN event times, or an integer timestamp too large for float(), must not
+    # reach a response FastAPI's strict (allow_nan=False) renderer would otherwise 500 on.
+    big = 10 ** 400
+    d = parse_cast(cast([1.0, "o", "a"], [float("inf"), "o", "b"], [float("nan"), "o", "c"],
+                        [big, "o", "d"], [2.0, "o", "e"]))
+    assert [e[1] for e in d["events"]] == ["a", "e"]
+    assert all(math.isfinite(e[0]) for e in d["events"])
+    json.dumps(d, allow_nan=False)  # must not raise
+
+
+def test_cast_non_finite_idle_time_limit_is_ignored():
+    d = parse_cast(cast([1.0, "o", "a"], [61.0, "o", "b"],
+                        head={"version": 2, "idle_time_limit": float("inf")}))
+    assert [e[0] for e in d["events"]] == [1.0, 61.0]  # no compression, but no crash either
 
 
 def test_cast_api(api, tmp_path):

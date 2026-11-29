@@ -30,3 +30,7 @@ dist/
 .idea/
 *.swp
 .DS_Store
+
+# Generated deliverables kept locally (audit package, PNG copies of the screenshots)
+docs/audit/
+docs/media-png/

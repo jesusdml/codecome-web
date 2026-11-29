@@ -68,18 +68,25 @@ def set_name(path: Path, name: str) -> bool:
     path = Path(path)
     name = clean_name(name)
     old = ""
-    if path.exists():
+    exists = path.exists()
+    if exists:
         if path.is_symlink() or path.stat().st_size > MAX_CFG:
             raise ProjectNameError("project_name_write_failed")
         old = path.read_text(encoding="utf-8")
         if read_name(old) == name:
             return False
     new = with_name(old, name)
-    mode = (path.stat().st_mode & 0o777) if path.exists() else 0o664
-    tmp = path.with_name("." + path.name + ".ccw-tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.fchmod(f.fileno(), mode)
-        f.write(new)
-    os.replace(tmp, path)
+    if exists:
+        # Rewrite the existing inode in place: a stage-then-os.replace() here would publish a
+        # file created by this process, silently changing codecome.yml's owner/group (whoever
+        # uploaded the project loses write access to their own file). r+ keeps the inode, so
+        # owner, group and mode are untouched - only the content and size change.
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r+", encoding="utf-8") as f:
+            f.write(new)
+            f.truncate()
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o664)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new)
     return True

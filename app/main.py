@@ -165,6 +165,8 @@ def get_finding(finding_id: str):
         raise api_error(400, "invalid_finding_id")
     except FindingNotFound:
         raise api_error(404, "finding_not_found")
+    except DocError as e:  # CC-0004: an oversized agent-written body must not 500 the view
+        raise api_error(422, e.code)
 
 
 @protected.get("/report")
@@ -410,12 +412,31 @@ def create_job(body: JobBody, user: str = Depends(require_user)):
         if body.profile is not None and not _can_edit(user) and body.profile != profiles.resolve(None):
             raise api_error(403, "profile_forbidden")
         profile = profiles.resolve(body.profile)
+        # CC-0006: the model is also an admin decision (README: "models ... are admin decisions;
+        # the server enforces it, not only the UI"). The SPA never sends `model`; a non-admin
+        # supplying one is a crafted request, not a UI path, so it is refused outright (no
+        # "matches the default" exception, unlike profile: there is no single "active" model to
+        # compare against once per-phase overrides exist).
+        if body.model is not None and not _can_edit(user):
+            raise api_error(403, "model_forbidden")
         build_argv(body.action, body.finding)  # validates action and id before anything runs
         model = profiles.check_model(body.model, body.action)
         # D5: the UI is not the only guardian. Structural problems that `enqueue` already reports with
         # their own codes (wrong finding state, duplicate) pass through; the rest blocks here.
         reasons = launch_reasons(body.action, body.finding, root=CODECOME_ROOT, jobs=jobs.list_jobs(None),
                                  itemdb=db, gates=gates)
+        # `finding_busy` fires when a DIFFERENT job for this finding is still `running`/`queued` at
+        # the instant we snapshotted the job list - including the last few milliseconds before that
+        # job's own status flips to `done` (CodeCome writes the new finding status to itemdb slightly
+        # before the job row closes). That window is sub-second and self-resolving, so a launch right
+        # at the handoff gets an avoidable 409 instead of just working a moment later. Retry briefly
+        # on that one specific, narrow case before giving up - never for a genuinely still-busy job.
+        tries = 0
+        while [r["code"] for r in reasons] == ["finding_busy"] and tries < 3:
+            time.sleep(0.15)
+            tries += 1
+            reasons = launch_reasons(body.action, body.finding, root=CODECOME_ROOT, jobs=jobs.list_jobs(None),
+                                     itemdb=db, gates=gates)
         if any(r["code"] in BLOCKING for r in reasons):
             raise api_error(409, "launch_blocked", reasons=reasons)
         job_id = jobs.enqueue(body.action, body.finding, user, db, profile, model)
@@ -454,6 +475,11 @@ ASSUME_NEEDS = {"4": "PENDING", "5": "CONFIRMED"}
 @protected.post("/findings/{finding_id}/assume", dependencies=[Depends(same_origin)])
 def assume_finding(finding_id: str, body: AssumeBody, user: str = Depends(require_user)):
     """Accept a finding without validating (4) or exploiting (5) it. Web-side mark only."""
+    # CC-0006 (b)/(c), decided 2026-11-29: assuming a finding without proof is an admin decision,
+    # same shape as model/profile - an auditor marking their own work "accepted" with no evidence
+    # is exactly the gap the finding raised.
+    if not _can_edit(user):
+        raise api_error(403, "assume_forbidden")
     if body.phase not in ASSUME_NEEDS:
         raise api_error(400, "invalid_phase")
     try:
@@ -475,7 +501,10 @@ def assume_finding(finding_id: str, body: AssumeBody, user: str = Depends(requir
 
 
 @protected.delete("/findings/{finding_id}/assume/{phase}", dependencies=[Depends(same_origin)])
-def unassume_finding(finding_id: str, phase: str):
+def unassume_finding(finding_id: str, phase: str, user: str = Depends(require_user)):
+    # CC-0006 (b)/(c): same admin-only rule as assuming it in the first place.
+    if not _can_edit(user):
+        raise api_error(403, "assume_forbidden")
     if phase not in ASSUME_NEEDS:
         raise api_error(400, "invalid_phase")
     try:
@@ -551,7 +580,11 @@ def get_job(job_id: int):
 
 
 @protected.post("/jobs/{job_id}/cancel", dependencies=[Depends(same_origin)])
-def cancel_job(job_id: int):
+def cancel_job(job_id: int, user: str = Depends(require_user)):
+    # CC-0006 (b)/(c), decided 2026-11-29: cancelling ANY job (including another user's) is an
+    # admin decision, same shape as model/profile/assume.
+    if not _can_edit(user):
+        raise api_error(403, "cancel_forbidden")
     name = jobs.secret_name(job_id)  # read before: a queued maintenance job never gets to take it
     if not jobs.request_cancel(job_id):
         raise api_error(409, "job_not_active")

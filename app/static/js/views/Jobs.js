@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 @jesusdml
+import { modelIdLabel } from "/static/js/profiles.js";
 import { html, useState, useEffect, useRef } from "/static/js/lib.js";
 import { api, post } from "/static/js/api.js";
 import { t, has, errText } from "/static/js/i18n.js";
@@ -59,7 +60,7 @@ function Pulse({ j, worker }) {
       ${box("time", secs(l.elapsed), t("box.since_signal", { age: secs(l.since_signal) }))}
       ${box("cpu", (l.cpu_pct ?? 0).toFixed(0) + " %", html`<${Spark} h=${l.cpu_hist} />`)}
       ${box("memory", mb(l.rss || 0), t("box.procs", { n: l.procs, io: rate(l.io_bps || 0) }))}
-      ${box("agent", a.status || t("box.no_data"), [a.model, a.name].filter(Boolean).join(" · ") + (a.retry ? " · " + t("box.retry", { n: a.retry.attempt }) : ""))}
+      ${box("agent", a.status || t("box.no_data"), [a.model && modelIdLabel(a.model), a.name].filter(Boolean).join(" · ") + (a.retry ? " · " + t("box.retry", { n: a.retry.attempt }) : ""))}
       ${box("model", a.tps ? t("box.rate", { rate: a.tps }) : "—", tk.input != null ? t("box.tokens", { input: tk.input, output: tk.output, reasoning: tk.reasoning ?? 0 }) : t("box.no_totals"))}
       ${box("last_step", a.last_tool || a.last_part || "—", a.events != null ? t("box.events", { n: a.events }) : "")}
       ${box("host", host.load1 != null ? t("box.load", { load: host.load1, cpus: host.cpus }) : "—", temps(host))}

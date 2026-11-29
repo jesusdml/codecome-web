@@ -81,6 +81,26 @@ def test_missing_script_and_cache(tmp_path):
     assert len(calls) == 3          # different key
 
 
+def test_group_or_world_writable_script_refused(tmp_path):
+    # CC-0001 defence in depth: a gate script an agent/worker could have swapped must not run.
+    root = fake_root(tmp_path)
+    script = root / "tools" / "gate-check.py"
+    script.chmod(0o666)
+    assert GateRunner(root, ttl=0).check("1").error == "missing"
+    script.chmod(0o644)
+    assert GateRunner(root, ttl=0).check("1").ok
+
+
+def test_symlinked_script_refused(tmp_path):
+    root = fake_root(tmp_path)
+    real = root / "tools" / "gate-check.py"
+    link = root / "tools" / "swapped.py"
+    link.symlink_to(real)
+    (root / "tools" / "gate-check.py").unlink()
+    link.rename(real)
+    assert GateRunner(root, ttl=0).check("1").error == "missing"
+
+
 # ---------- reasons ----------
 
 def reasons(action, finding, root, jobs=(), itemdb=None, gates=None):
