@@ -11,12 +11,33 @@ import { Log } from "/static/js/views/Jobs.js";
 import { reasonText as liveText, LSTATE } from "/static/js/format.js";
 import { Dashboard } from "/static/js/components/Charts.js";
 import { AssumeDialog } from "/static/js/components/AssumeDialog.js";
+import { EmergencyStop } from "/static/js/components/EmergencyStop.js";
+import { PhaseEndNotice } from "/static/js/components/PhaseEndNotice.js";
+
+// Naming the next phase in the phase-end notice's text only exists for the straight 1->2->3
+// chain: phase 3's next step is the 4·5 matrix (finding-scoped, no single phase to name) and
+// phase 6 is the last one.
+const NEXT_SIMPLE = { "1": "2", "2": "3" };
 
 // Design doc section 2: one screen, six steps, every card explains itself.
 const STATUS_CLS = { none: "mut", queued: "mut", running: "info", done: "ok", failed: "bad", partial: "info", assumed: "warn", na: "mut" };
 const title = k => has(`phase.${k}.title`) ? t(`phase.${k}.title`) : k;
 const statusChip = s => chip(t("status." + s), STATUS_CLS[s] || "mut");
 const num = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+
+// One status taxonomy, shared by the timeline dot (Card) and the progress-bar segment (Progress):
+// both get the same "jv-<state>" class, so one CSS rule set colours and animates them identically
+// and they can never disagree (agreed 2026-11-28). "ready" is not a server status - it is "none"
+// (not started) on the one phase that is next to launch (the same test the Hero already uses).
+const JV_ICON = { ready: "play", done: "check", failed: "warn", partial: "pause" };  // running/queued/none: colour + blink say it
+function journeyState(status, isPrimary) {
+  return status === "none" && isPrimary ? "ready" : status;
+}
+function JourneyDot({ status, isPrimary }) {
+  const v = journeyState(status, isPrimary);
+  const icon = JV_ICON[v];
+  return html`<span class=${"dot-state jv-" + v} title=${t("status." + v)}>${icon && html`<${Icon} name=${icon} />`}</span>`;
+}
 
 export function reasonText(r) {
   const p = { ...r.params };
@@ -58,7 +79,7 @@ function LastRun({ p }) {
 }
 
 // Follow a running job from the home page: state, time, tokens, last tool, and the output on demand.
-function LiveLine({ run }) {
+function LiveLine({ run, showStop = true }) {
   const [open, setOpen] = useState(false);
   const l = run.live || {}, tk = run.tokens || {};
   const toks = tk.input != null ? num((tk.input || 0) + (tk.output || 0)) + " tokens" : null;
@@ -71,6 +92,7 @@ function LiveLine({ run }) {
     <span class="grow"></span>
     <a href="#" class="small" onClick=${e => { e.preventDefault(); setOpen(!open); }}>${t("card.output")} ${open ? "▾" : "▸"}</a>
     ${open && html`<div class="liveout"><${Log} id=${run.job} short=${true} /></div>`}
+    ${showStop && html`<${EmergencyStop} job=${run.job} />`}
   </div>`;
 }
 
@@ -104,10 +126,13 @@ function Steps({ steps }) {
 
 function Card({ p, primary }) {
   return html`<section class=${"card st-" + p.status}>
+    <${JourneyDot} status=${p.status} isPrimary=${primary} />
     <header><span class="num">${t("learn.phase")} ${p.key.padStart(2, "0")}</span><h3>${title(p.key)}</h3><span class="grow"></span>
       <${ModelPick} phase=${p.key} used=${p.last_run && p.last_run.model}
         locked=${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued")} />
       ${statusChip(p.status)}</header>
+    <${PhaseEndNotice} p=${p} title=${title(p.key)} isLast=${p.key === "6"}
+      nextTitle=${NEXT_SIMPLE[p.key] && title(NEXT_SIMPLE[p.key])} />
     ${p.last_run && p.last_run.status === "running" && html`<${LiveLine} run=${p.last_run} />`}
     <${Field} k="does">${t(`phase.${p.key}.does`)}</${Field}>
     <${Field} k="scope">${t("card.scope." + p.scope.kind)}</${Field}>
@@ -126,7 +151,8 @@ function Cell({ row, k }) {
   if (c.status === "done")  // opens the job that produced it, to review before the next phase
     return c.job ? html`<a class="plain" href=${"#/job/" + c.job} title=${"#" + c.job}>${statusChip("done")}</a>` : html`${statusChip("done")}`;
   if (c.status === "running" || c.status === "queued")
-    return html`${statusChip(c.status)} <a class="small" href=${"#/job/" + c.job}>#${c.job}</a>`;
+    return html`${statusChip(c.status)} <a class="small" href=${"#/job/" + c.job}>#${c.job}</a>
+      <${EmergencyStop} job=${c.job} compact=${true} />`;
   if (c.status === "na") return html`<span class="small mut">${t("status.na")}</span>`;
   if (c.status === "assumed") {
     const undo = async () => {
@@ -169,16 +195,19 @@ function Matrix({ rows, p4, p5, active }) {
       <span class="small">4 ${statusChip(p4.status)} 5 ${statusChip(p5.status)}</span></header>
     <${Field} k="does">${t("phase.4.does")} ${t("phase.5.does")}</${Field}>
     ${active && (active.phase === "4" || active.phase === "5") && active.run &&
-      html`<div class="small"><b>${active.finding}</b> · ${title(active.phase)}</div><${LiveLine} run=${active.run} />`}
+      html`<div class="small"><b>${active.finding}</b> · ${title(active.phase)}</div><${LiveLine} run=${active.run} showStop=${false} />`}
     ${rows.length ? table(live) : html`<p class="mut">${t("matrix.empty")}</p>`}
     ${gone.length > 0 && html`<details><summary class="small">${t("matrix.discarded", { n: gone.length })}</summary>${table(gone)}</details>`}
   </section>`;
 }
 
-function Progress({ phases }) {
+function Progress({ phases, primaryKey }) {
   return html`<div class="progress" role="img" aria-label=${t("journey.progress", { done: phases.filter(p => p.status === "done").length, total: 6 })}>
-    ${phases.map(p => html`<div class=${"seg s-" + p.status}><span>${p.key}</span>
-      ${p.steps && html`<span class="ticks">${p.steps.map(s => html`<i class=${"s-" + s.status} title=${`${s.key} · ${title(s.key)} · ${t("status." + s.status)}`}>${s.key.slice(1)}</i>`)}</span>`}</div>`)}
+    ${phases.map(p => { const v = journeyState(p.status, p.key === primaryKey), icon = JV_ICON[v];
+      return html`<div class=${"seg s-" + p.status + " jv-" + v} title=${t("status." + v)}><span>${p.key}</span>
+      ${icon && html`<${Icon} name=${icon} />`}
+      ${p.steps && html`<span class="ticks">${p.steps.map(s => html`<i class=${"s-" + s.status} title=${`${s.key} · ${title(s.key)} · ${t("status." + s.status)}`}>${p.status === "done" ? s.key.slice(1) : s.key}</i>`)}</span>`}</div>`;
+    })}
   </div>`;
 }
 
@@ -201,7 +230,7 @@ function Hero({ d }) {
   return html`<section class="hero">
     <div>
       <span class="eyebrow">${eyebrow}</span>
-      <h1>${d.project || t("hero.untitled")}</h1>
+      <h1 class=${d.project ? "" : "untitled"}>${d.project || t("hero.untitled")}</h1>
       <p class="lede"><${NextBanner} next=${d.next} inline=${true} /></p>
       <div class="meta"><span><b>${done}/${total}</b> ${t("hero.phases_done")}</span>
         <span title=${t("settings.active_profile_hint")}>${t("settings.active_profile")}: <b>${profileName(selectedProfile())}</b></span></div>
@@ -236,7 +265,7 @@ export function Journey() {
   const primaryKey = d.next.code === "launch_phase" ? d.next.params.phase : null;
   return html`<div class="journey">
     <${Hero} d=${d} />
-    <${Progress} phases=${d.phases} />
+    <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
     <${Dashboard} matrix=${d.matrix} />
     <div class="ladder">
       ${["1", "2", "3"].map(k => html`<${Card} p=${by[k]} primary=${k === primaryKey} />`)}

@@ -101,6 +101,18 @@ def test_symlinked_script_refused(tmp_path):
     assert GateRunner(root, ttl=0).check("1").error == "missing"
 
 
+def test_script_owned_by_an_unrelated_uid_is_still_trusted(tmp_path, monkeypatch):
+    # Seen for real (2026-11-29, on a deployed instance): CodeCome is managed by a human admin account, not root
+    # or the web service user, so requiring a specific owner broke every gate. Only the
+    # group/other write bits matter - ownership by any uid is fine as long as it's not writable
+    # by anyone else.
+    root = fake_root(tmp_path)
+    script = root / "tools" / "gate-check.py"
+    script.chmod(0o644)
+    monkeypatch.setattr(os, "getuid", lambda: 999999)  # pretend the web process is some other uid
+    assert GateRunner(root, ttl=0).check("1").ok
+
+
 # ---------- reasons ----------
 
 def reasons(action, finding, root, jobs=(), itemdb=None, gates=None):

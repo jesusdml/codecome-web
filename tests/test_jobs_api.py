@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,6 +10,14 @@ from app.auth import Auth, hash_password
 from app.itemdb import ItemDB
 from app.jobs import JobDB
 from tests.test_api import FIX, PW
+
+CHALLENGE = {"challenge": "thursday"}  # Emergency Stop: fixed by the autouse fixture below
+_REAL_TODAY_DAY_NAMES = main._today_day_names  # captured before the autouse fixture patches it
+
+
+@pytest.fixture(autouse=True)
+def _fixed_challenge(monkeypatch):
+    monkeypatch.setattr(main, "_today_day_names", lambda: {"thursday"})
 
 
 @pytest.fixture()
@@ -103,15 +113,24 @@ def test_form_post_rejected(c):
 
 def test_cancel(c):
     jid = c.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
-    assert c.post(f"/api/jobs/{jid}/cancel").status_code == 200
+    assert c.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE).status_code == 200
     assert c.get(f"/api/jobs/{jid}").json()["job"]["status"] == "cancelled"
-    assert c.post(f"/api/jobs/{jid}/cancel").status_code == 409
-    assert c.post(f"/api/jobs/{jid}/cancel", headers={"Origin": "http://evil.example"}).status_code == 403
+    assert c.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE).status_code == 409
+    assert c.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE, headers={"Origin": "http://evil.example"}).status_code == 403
 
 
-def test_cancel_is_admin_only(monkeypatch, tmp_path):
-    # CC-0006 (b)/(c), decided 2026-11-29: cancelling a job - including another user's - is now
-    # an admin-only decision, same shape as model/profile/assume.
+def test_cancel_wrong_challenge_refused(c):
+    jid = c.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
+    r = c.post(f"/api/jobs/{jid}/cancel", json={"challenge": "friday"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "challenge_wrong"
+    assert c.get(f"/api/jobs/{jid}").json()["job"]["status"] == "queued"  # untouched
+    # case- and accent-insensitive
+    assert c.post(f"/api/jobs/{jid}/cancel", json={"challenge": "THuRsDay"}).status_code == 200
+
+
+def test_cancel_is_launcher_or_admin_only(monkeypatch, tmp_path):
+    # CC-0006 (b)/(c), decided 2026-11-29, REVISED 2026-11-30 for Emergency Stop: a non-admin
+    # cannot cancel SOMEONE ELSE'S job - only the job's own launcher or an admin can.
     monkeypatch.setattr(main, "db", ItemDB(FIX))
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW), "bob": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
@@ -122,11 +141,55 @@ def test_cancel_is_admin_only(monkeypatch, tmp_path):
     cl.post("/api/login", json={"username": "ana", "password": PW})
     jid = cl.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
     cl.post("/api/login", json={"username": "bob", "password": PW})
-    r = cl.post(f"/api/jobs/{jid}/cancel")
+    r = cl.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE)
     assert r.status_code == 403 and r.json()["detail"]["code"] == "cancel_forbidden"
     assert cl.get(f"/api/jobs/{jid}").json()["job"]["status"] == "queued"  # untouched
     cl.post("/api/login", json={"username": "ana", "password": PW})
-    assert cl.post(f"/api/jobs/{jid}/cancel").status_code == 200  # admin: works, even on bob's job
+    assert cl.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE).status_code == 200  # admin: works, even on bob's job
+
+
+def test_launcher_can_cancel_their_own_job_without_being_admin(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "db", ItemDB(FIX))
+    monkeypatch.setattr(main, "auth", Auth({"bob": hash_password(PW)}, b"k" * 32))
+    monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(main, "ADMINS", {"someone-else"})
+    (tmp_path / "logs").mkdir()
+    cl = TestClient(main.app)
+    cl.post("/api/login", json={"username": "bob", "password": PW})
+    jid = cl.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
+    assert cl.post(f"/api/jobs/{jid}/cancel", json=CHALLENGE).status_code == 200
+    assert cl.get(f"/api/jobs/{jid}").json()["job"]["status"] == "cancelled"
+
+
+def test_today_day_names_reads_every_locale_and_folds_accents(monkeypatch):
+    # The real function (the autouse fixture above replaces it in every other test), pinned to a
+    # known weekday.
+    import datetime as real_datetime
+
+    monkeypatch.setattr(main, "_today_day_names", _REAL_TODAY_DAY_NAMES)
+
+    class FixedDatetime(real_datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.datetime(2026, 12, 3)  # a Thursday
+
+    monkeypatch.setattr(main, "datetime", FixedDatetime)
+    names = main._today_day_names()
+    assert {"thursday", "jueves", "dijous"} <= names   # en, es, ca - accents already folded
+    assert main._fold("JuEvEs") in names
+
+
+def test_cancel_unknown_job_is_404(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "db", ItemDB(FIX))
+    monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW)}, b"k" * 32))
+    monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    (tmp_path / "logs").mkdir()
+    cl = TestClient(main.app)
+    cl.post("/api/login", json={"username": "ana", "password": PW})
+    r = cl.post("/api/jobs/999/cancel", json=CHALLENGE)
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "job_not_found"
 
 
 def _finished_job(c, tmp_path, text: bytes):
@@ -135,6 +198,29 @@ def _finished_job(c, tmp_path, text: bytes):
     (tmp_path / "logs" / f"{jid}.log").write_bytes(text)
     main.jobs.finish(job["id"], "done", 0)
     return jid
+
+
+def test_finished_job_carries_its_real_ledger_cost(c, tmp_path):
+    from app.ledger import Ledger
+    jid = _finished_job(c, tmp_path, b"ok")
+    led = Ledger(tmp_path / "ledger.db")
+    prices_file = tmp_path / "prices.json"
+    prices_file.write_text('{"models": {"claude-x": [{"valid_from": "2020-01-01", "input": 1, '
+                            '"output": 2, "cache_read": 0, "cache_write": 0}]}}')
+    led.load_prices(prices_file)
+    led.record(project="p", user="ana", job_id=jid, finding=None, profile="local", fallback_phase="1",
+               steps=[{"part_id": "a", "session_id": "s", "ts": time.time(), "provider": "anthropic",
+                       "model": "claude-x", "cost": 0, "tokens": {"input": 1_000_000, "output": 0, "reasoning": 0,
+                                                                  "cache": {"read": 0, "write": 0}}}])
+    main.ledger = Ledger(led.path, readonly=True)
+    r = c.get(f"/api/jobs/{jid}").json()["job"]
+    assert r["cost"] == 1.0 and "cost_uncached" in r
+
+
+def test_running_job_carries_no_cost_yet(c):
+    jid = c.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
+    r = c.get(f"/api/jobs/{jid}").json()["job"]
+    assert "cost" not in r
 
 
 def _events(resp):
@@ -184,3 +270,11 @@ def test_log_outside_log_dir_is_never_served(c, tmp_path):
 
 def test_log_unknown_job_404(c):
     assert c.get("/api/jobs/999/log").status_code == 404
+
+
+def test_finished_job_reports_its_elapsed_time(c):
+    # The phase-end notice read `elapsed` from this route, which did not carry it: always "0s".
+    jid = c.post("/api/jobs", json={"action": "phase-1"}).json()["id"]
+    with main.jobs._conn() as cx:
+        cx.execute("UPDATE jobs SET status='done', started_at=100, finished_at=123.4 WHERE id=?", (jid,))
+    assert c.get(f"/api/jobs/{jid}").json()["job"]["elapsed"] == 23.4

@@ -29,7 +29,7 @@ from typing import Callable
 from . import audit, gpgbox
 from .audit_view import project_name
 from .jobs import ACTIONS, JobDB
-from .project_cfg import ProjectNameError, read_name, set_name
+from .project_cfg import EMPTY_SKELETON, ProjectNameError, read_name, set_empty, set_name, set_raw
 from .runner import MaintError
 from .safe_extract import STAGING_PREFIX, Limits, extract_tar_stream
 
@@ -225,8 +225,11 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=None):
-    """`usage(job_ids) -> (usd, [model, ...])`: what THESE jobs spent and with which models (ledger)."""
+def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=None, ledger=None):
+    """`usage(job_ids) -> (usd, [model, ...], tokens)`: what THESE jobs spent, with which models,
+    and how many tokens in total (ledger) - the rolled-up totals shown on the Archive page.
+    `ledger`, if given, ALSO bundles the raw per-step rows (`web/usage.json`) - a full economic
+    snapshot a rescue can replay verbatim (docs/TODO.md), not just the Archive card's own total."""
     root, data, store = Path(root), Path(data), Path(store)
 
     def archive(job: dict, secret: bytearray | None, log) -> dict:
@@ -251,13 +254,19 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
         phase_jobs = [j for j in db.list_jobs(None) if j["action"] in ACTIONS and j["status"] not in ("queued", "running")]
         marks = db.export_marks()
         info = summary(root, phase_jobs, db.marks())
-        usd, models = None, []
+        usd, models, tokens = None, [], None
         if usage is not None and phase_jobs:
             try:  # bookkeeping only: never block an archive on it
-                spent, used = usage([j["id"] for j in phase_jobs])
-                usd, models = round(spent, 4), [str(m)[:60] for m in used][:6]
+                spent, used, tok = usage([j["id"] for j in phase_jobs])
+                usd, models, tokens = round(spent, 4), [str(m)[:60] for m in used][:6], int(tok)
             except Exception:
-                usd, models = None, []
+                usd, models, tokens = None, [], None
+        usage_steps = []
+        if ledger is not None and phase_jobs:
+            try:  # same spirit: a snapshot is best-effort, never blocks the archive itself
+                usage_steps = ledger.export_steps([j["id"] for j in phase_jobs])
+            except Exception:
+                usage_steps = []
 
         log(f"archive {aid}: {len(files)} files, {len(phase_jobs)} jobs, {len(marks)} assumed")
         manifest: dict[str, dict] = {}
@@ -271,6 +280,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
                             log(f"  {i}/{len(files)} files")
                     _add_bytes(tf, "web/jobs.json", json.dumps(phase_jobs, ensure_ascii=False, indent=1).encode(), manifest)
                     _add_bytes(tf, "web/marks.json", json.dumps(marks, ensure_ascii=False, indent=1).encode(), manifest)
+                    _add_bytes(tf, "web/usage.json", json.dumps(usage_steps, ensure_ascii=False, indent=1).encode(), manifest)
                     for j in phase_jobs:
                         lp = data / "logs" / f"{j['id']}.log"
                         if lp.is_file() and not lp.is_symlink():
@@ -290,13 +300,17 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
         meta = {"format": FORMAT, "id": aid, "project": project, "created_at": time.time(),
                 "by": job.get("requested_by"), "file": final.name, "size": size, "sha256": digest,
                 "files": len(files), "bytes": total, "jobs": len(phase_jobs), "assumed": len(marks),
-                "cost_usd": usd, "models": models, **info}
+                "cost_usd": usd, "models": models, "tokens": tokens, **info}
         _write_json(store / f"{aid}.json", meta)
         log(f"verified ✓ {final.name} ({size} bytes, sha256 {digest[:16]}…)")
 
         removed = empty_workspace(root)
-        db.tag_audit(aid)
+        db.tag_audit(aid, maintenance=True)
         db.replace_marks([])
+        try:  # no active project left to show (2026-11-30): never let this fail the archive itself
+            set_empty(root / "codecome.yml")
+        except (OSError, ProjectNameError) as e:
+            log(f"could not clear the project name after archiving: {e}")
         log(f"workspace emptied: {removed} files removed")
         return {"archive": aid, "files": len(files), "bytes": total, "size": size}
 
@@ -357,8 +371,12 @@ def make_reset_handler(root: Path, db: JobDB):
         project = project_name(root)
         tag = f"discarded-{time.strftime('%Y%m%d-%H%M%S')}"
         removed = empty_workspace(root)
-        jobs = db.tag_audit(tag)
+        jobs = db.tag_audit(tag, maintenance=True)
         db.replace_marks([])
+        try:  # no active project left to show (2026-11-30): never let this fail the reset itself
+            set_empty(root / "codecome.yml")
+        except (OSError, ProjectNameError) as e:
+            log(f"could not clear the project name after resetting: {e}")
         log(f"workspace emptied without archive: {removed} files removed, {jobs} jobs set aside as {tag}")
         return {"files": removed, "jobs": jobs, "project": project}
 
@@ -374,7 +392,12 @@ def _same_yaml(a: Path, b: Path) -> bool:
         return a.read_bytes() == b.read_bytes()
 
 
-def make_rescue_handler(root: Path, store: Path, db: JobDB):
+def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
+    """`ledger`, if given, replays the archive's own `web/usage.json` snapshot (app/ledger.py
+    `import_steps`) - the raw per-step rows the archive itself captured at archive time, verbatim,
+    never recomputed. `INSERT OR IGNORE` makes this a safe no-op if the live ledger already has
+    them (nothing is ever deleted from it); it fills them back in when it doesn't (docs/TODO.md:
+    an old archive, or one restored where the ledger genuinely lost that history)."""
     root, store = Path(root), Path(store)
 
     def rescue(job: dict, secret: bytearray | None, log) -> dict:
@@ -429,6 +452,13 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB):
                 if not cfg_cur.exists():
                     os.rename(cfg_new, cfg_cur)
                     config = "restored"
+                elif cfg_cur.read_text(encoding="utf-8", errors="replace") == EMPTY_SKELETON:
+                    # set_empty() leaves this blank skeleton behind on archive/reset: if the live
+                    # file is still exactly that, nothing has happened since worth protecting -
+                    # restore the archived one wholesale, agents/scope included (user, 2026-11-30:
+                    # an immediate "undo" must bring everything back, not just the name).
+                    set_raw(cfg_cur, cfg_new.read_text(encoding="utf-8", errors="replace"))
+                    config = "restored"
                 else:
                     # The NAME belongs to the audit: it always comes back. The rest of the file is
                     # CodeCome's configuration: if it changed since, it is never overwritten.
@@ -450,11 +480,49 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB):
 
             marks = _valid_marks(_load_json(tmp / "web/marks.json", []))
             db.replace_marks(marks)
+            own = db.audit_job_ids(aid)  # rows this very archive left behind: already this audit's
             back = db.untag_audit(aid)
-            log(f"restored {len(moves)} files, {back} jobs, {len(marks)} assumed")
+            restored, skipped = [], []
+            try:  # bookkeeping only: a rescue must not fail over this
+                archived = _load_json(tmp / "web/jobs.json", [])
+                restored, skipped = db.restore_jobs(archived if isinstance(archived, list) else [], keep=own)
+            except Exception:
+                pass
+            if skipped:
+                log(f"warning: job ids {skipped} are used by other jobs now; not restored")
+            usage_rows = 0
+            if ledger is not None:
+                try:  # only rows of jobs that really are this audit's again: never a stranger's id
+                    mine = set(restored) | set(own)
+                    rows = [x for x in _load_json(tmp / "web/usage.json", []) if isinstance(x, dict) and x.get("job_id") in mine]
+                    usage_rows = ledger.import_steps(rows)
+                except Exception:
+                    usage_rows = 0
+            log(f"restored {len(moves)} files, {back} jobs (+{len(restored)} re-created), {len(marks)} assumed, {usage_rows} usage rows replayed")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         return {"archive": aid, "files": len(moves), "jobs": back, "assumed": len(marks), "config": config}
 
     return rescue
+
+
+def make_delete_handler(store: Path):
+    """Permanently remove an archived audit (user, 2026-11-27): never touches the workspace, so
+    it is safe to run no matter what state src/itemdb/runs are in - only the store changes."""
+    store = Path(store)
+
+    def delete_archive(job: dict, secret, log) -> dict:
+        aid = job.get("target")
+        if not isinstance(aid, str) or not ID_RE.match(aid):
+            raise MaintError("archive_not_found")
+        enc, meta = store / f"{aid}.tar.gz.gpg", store / f"{aid}.json"
+        if enc.is_symlink() or not enc.is_file():
+            raise MaintError("archive_not_found")
+        size = enc.stat().st_size
+        enc.unlink()
+        meta.unlink(missing_ok=True)
+        log(f"deleted {aid} ({size} bytes)")
+        return {"archive": aid, "size": size}
+
+    return delete_archive
 

@@ -55,7 +55,7 @@ def promoted(md: str, status: str) -> str:
 def seed_workspace(ws: Path, tools_from: Path | None) -> None:
     if ws.exists():
         shutil.rmtree(ws)
-    shutil.copytree(BASE / "tests" / "fixtures" / "demo-src", ws / "src")
+    shutil.copytree(BASE / "config" / "mock" / "sample-src", ws / "src")
     if tools_from:  # the real gate-check.py, so the gates in the demo are real
         shutil.copytree(tools_from, ws / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     w(ws, "codecome.yml", "project:\n  name: demo-shop\n")

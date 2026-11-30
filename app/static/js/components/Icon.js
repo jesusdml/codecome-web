@@ -32,6 +32,8 @@ const P = {
   upload: html`<path d="M12 21V9M7 14l5-5 5 5M4 4h16" />`,
   box: html`<rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4" />`,
   reset: html`<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.6" /><path d="M4 3.5v5.1h5.1" />`,
+  check: html`<path d="M4 12.5 9.5 18 20 6" />`,
+  trash: html`<path d="M5 7h14M9 7V4.5h6V7M7 7l1 13h8l1-13" /><path d="M10 11v6M14 11v6" />`,
 };
 
 export function Icon({ name, x, y, size, cls }) {

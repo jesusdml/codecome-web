@@ -16,7 +16,7 @@ AID = "demo-app-20261127-101500"
 
 def card(store, aid=AID, **extra):
     data = {"format": 1, "id": aid, "project": "Demo App", "created_at": 1764238500.0, "by": "ana", "size": 2048,
-            "sha256": "a" * 64, "files": 8, "bytes": 9000, "jobs": 3, "assumed": 1, "cost_usd": 1.23456,
+            "sha256": "a" * 64, "files": 8, "bytes": 9000, "jobs": 3, "assumed": 1, "cost_usd": 1.23456, "tokens": 42000,
             "phases": {"1": "done", "2": "done", "3": "done", "6": "none", "9": "done", "1x": "<b>"},
             "models": ["claude-opus-4-8", "qwen3.5:9b-32k", "<script>", 7, "x" * 80],
             "findings": {"PENDING": 2, "EVIL": 5, "CONFIRMED": -1}, "secret": "never shown"}
@@ -27,13 +27,15 @@ def card(store, aid=AID, **extra):
 
 def test_cards_keep_only_checked_fields(tmp_path):
     card(tmp_path)
-    card(tmp_path, "older-20261101-090000", created_at=1761987600.0, project="<script>", cost_usd="free")
+    card(tmp_path, "older-20261101-090000", created_at=1761987600.0, project="<script>", cost_usd="free", tokens=None)
     a, b = archive_store.list_archives(tmp_path)
     assert a["id"] == AID and b["id"] == "older-20261101-090000"
     assert a["phases"] == {"1": "done", "2": "done", "3": "done", "6": "none"}
     assert a["findings"] == {"PENDING": 2} and a["cost_usd"] == 1.2346 and "secret" not in a
     assert a["models"] == ["claude-opus-4-8", "qwen3.5:9b-32k"]                 # bad entries dropped
+    assert a["tokens"] == 42000
     assert b["project"] == "<script>" and b["cost_usd"] is None        # text stays text; bad types dropped
+    assert b["tokens"] is None  # missing (an archive from before this field existed): no number, not zero
 
 
 def test_broken_or_orphan_cards_are_skipped(tmp_path):

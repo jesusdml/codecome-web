@@ -225,11 +225,68 @@ def test_cancelling_a_queued_maintenance_job_deletes_its_secret(monkeypatch, tmp
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "SECRETS_DIR", tmp_path / "secrets")
+    monkeypatch.setattr(main, "_today_day_names", lambda: {"thursday"})
     name = oneshot.put(tmp_path / "secrets", b"pw")
     jid = main.jobs.enqueue_maintenance("rescue", "ana", target="a1", secret=name)
     c = TestClient(main.app)
     assert c.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
-    assert c.post(f"/api/jobs/{jid}/cancel").status_code == 200
+    assert c.post(f"/api/jobs/{jid}/cancel", json={"challenge": "thursday"}).status_code == 200
     assert not (tmp_path / "secrets" / name).exists()
     j = c.get(f"/api/jobs/{jid}").json()["job"]
     assert j["status"] == "cancelled" and "secret" not in j
+
+
+# ---------- API keys (worker side) ----------
+
+from app.maintenance import make_set_key_handler, make_delete_key_handler  # noqa: E402
+
+
+def run_api_key(tmp_path, db, action, *, name="ANTHROPIC_API_KEY", value=None, api_keys_path=None):
+    sdir = tmp_path / "secrets"
+    secret_name = oneshot.put(sdir, value.encode()) if value else None
+    jid = db.enqueue_maintenance(action, "ana", secret=secret_name, params={"name": name})
+    handlers = {"set_api_key": make_set_key_handler(api_keys_path), "delete_api_key": make_delete_key_handler(api_keys_path)}
+    Runner(db, tmp_path, maintenance=handlers, secrets_dir=sdir).run(db.claim_next(tmp_path / "logs"))
+    return db.get(jid)
+
+
+def test_set_api_key_writes_the_worker_file_and_reports_only_a_mask(tmp_path, db):
+    p = tmp_path / "api_keys.env"
+    job = run_api_key(tmp_path, db, "set_api_key", value="sk-ant-abcd1234", api_keys_path=p)
+    assert job["status"] == "done"
+    assert job["result"] == {"name": "ANTHROPIC_API_KEY", "masked": "…1234", "set_at": job["result"]["set_at"]}
+    assert "sk-ant-abcd1234" not in open(tmp_path / "logs" / f"{job['id']}.log").read()
+    from app.apikeys import env_for_launch
+    assert env_for_launch(p) == {"ANTHROPIC_API_KEY": "sk-ant-abcd1234"}
+
+
+def test_set_api_key_without_a_value_fails_cleanly(tmp_path, db):
+    job = run_api_key(tmp_path, db, "set_api_key", value=None, api_keys_path=tmp_path / "api_keys.env")
+    assert job["status"] == "failed" and job["error"]["code"] == "api_key_required"
+
+
+def test_set_api_key_rejects_an_unknown_name(tmp_path, db):
+    job = run_api_key(tmp_path, db, "set_api_key", name="PATH", value="x", api_keys_path=tmp_path / "api_keys.env")
+    assert job["status"] == "failed" and job["error"]["code"] == "api_key_name_invalid"
+
+
+def test_delete_api_key_removes_it(tmp_path, db):
+    p = tmp_path / "api_keys.env"
+    run_api_key(tmp_path, db, "set_api_key", value="sk-ant-xyz", api_keys_path=p)
+    job = run_api_key(tmp_path, db, "delete_api_key", api_keys_path=p)
+    assert job["status"] == "done" and job["result"] == {"name": "ANTHROPIC_API_KEY", "deleted": True}
+    from app.apikeys import env_for_launch
+    assert env_for_launch(p) == {}
+
+
+def test_runner_passes_api_keys_to_the_phase_job_env(tmp_path, db):
+    # Fresh at every launch: a key set without restarting the worker reaches the next job anyway.
+    p = tmp_path / "api_keys.env"
+    from app.apikeys import set_key
+    set_key(p, "ANTHROPIC_API_KEY", "sk-ant-live")
+    def fake_argv(action, finding):
+        return ["python3", "-c", "import os,sys; sys.stdout.write(os.environ.get('ANTHROPIC_API_KEY','?'))"]
+    jid = db.enqueue("phase-1", None, "ana", ItemDB(FIX))
+    Runner(db, tmp_path, argv_builder=fake_argv, api_keys_path=p).run(db.claim_next(tmp_path / "logs"))
+    out = (tmp_path / "logs" / f"{jid}.log").read_bytes()
+    assert out == b"sk-ant-live"

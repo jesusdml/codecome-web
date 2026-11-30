@@ -22,7 +22,7 @@ import sys
 
 import yaml
 
-from . import oneshot
+from . import apikeys, oneshot
 from .jobs import MAINT_ACTIONS, JobDB, build_argv, err
 from .safe_extract import ExtractError
 from .ledger import Ledger
@@ -113,7 +113,8 @@ class Runner:
                  timeout: float = 6 * 3600, interval: float = 2.0, grace: float = 10.0,
                  stall_s: float = 180.0, clock: Callable[[], float] = time.time,
                  ledger: Ledger | None = None, ingest_every: float = 15.0,
-                 maintenance: dict[str, MaintHandler] | None = None, secrets_dir: Path | None = None):
+                 maintenance: dict[str, MaintHandler] | None = None, secrets_dir: Path | None = None,
+                 api_keys_path: Path | None = None):
         self.db = db
         self.root = Path(root)
         self.profiles = profiles
@@ -127,6 +128,7 @@ class Runner:
         self.ingest_every = ingest_every
         self.maintenance = maintenance or {}
         self.secrets_dir = Path(secrets_dir) if secrets_dir else None
+        self.api_keys_path = Path(api_keys_path) if api_keys_path else None
 
     def _project(self) -> str:
         try:
@@ -217,6 +219,8 @@ class Runner:
         log_path = Path(job["log_path"])
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = clean_env()
+        if self.api_keys_path is not None:  # re-read fresh every launch: a web-side change needs no restart
+            env.update(apikeys.env_for_launch(self.api_keys_path))
         if self.profiles is not None:
             try:  # the profile is re-read now: if it was removed or disabled, the job fails cleanly
                 env.update(self.profiles.env(job.get("profile"), job["action"], job.get("model")))

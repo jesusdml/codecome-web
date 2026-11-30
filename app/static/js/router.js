@@ -9,6 +9,7 @@ const ROUTES = [
   [/^\/finding\/(CC-\d{1,6})$/, m => ({ name: "finding", id: m[1] })],
   [/^\/jobs$/, () => ({ name: "jobs" })],
   [/^\/learn$/, () => ({ name: "learn" })],
+  [/^\/first-steps$/, () => ({ name: "first-steps" })],
   [/^\/report$/, () => ({ name: "report" })],
   [/^\/settings$/, () => ({ name: "settings" })],
   [/^\/archive$/, () => ({ name: "archive" })],

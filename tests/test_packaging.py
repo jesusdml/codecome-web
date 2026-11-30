@@ -38,6 +38,16 @@ def test_example_profiles_load_and_are_clean(tmp_path):
     assert {"mock", "api", "local"} <= names
 
 
+def test_example_providers_load_and_are_clean():
+    from app.providers import Providers
+    text = (ROOT / "config/providers.example.json").read_text()
+    assert not PRIVATE.search(text)
+    providers = Providers(ROOT / "config/providers.example.json")
+    ids = {p["id"] for p in providers.admin_view()["providers"]}
+    assert {"mock", "sample-local", "sample-anthropic"} <= ids
+    assert any(m["provider_id"] == "mock" and m["launchable"] for m in providers.enabled_models())
+
+
 def test_readme_links_and_commands_exist():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     for target in re.findall(r"\]\(([^)#:]+)\)", text) + re.findall(r'src="([^":]+)"', text):  # relative links, images

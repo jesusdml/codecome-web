@@ -9,19 +9,81 @@ workspace outputs and the archive store), never anything named by the browser ex
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
-from . import uploads
+from . import apikeys, uploads
 from .project_cfg import ProjectNameError, clean_name, set_name
 from .gates import PLACEHOLDERS, src_has_code
 from .runner import MaintError
 from .safe_extract import ExtractError, extract
+from .apikeys import ApiKeyError
 
 UPLOAD_ERRORS_KEEP = ("bad_password", "password_required")  # the user can retry with the same file
 
 
-def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None, usage=None) -> dict:
-    """`store` = archive directory, `db` = JobDB, `usage(job_ids)` = (USD, models) from the ledger."""
+def make_set_key_handler(path: Path):
+    def set_api_key(job: dict, secret: bytearray | None, log) -> dict:
+        name = (job.get("params") or {}).get("name")
+        if not secret:
+            raise MaintError("api_key_required")
+        try:
+            masked = apikeys.set_key(path, name, secret.decode("utf-8", "replace"))
+        except ApiKeyError as e:
+            raise MaintError(e.code)
+        log(f"{name} set ({masked})")  # never the value itself
+        return {"name": name, "masked": masked, "set_at": time.time()}
+    return set_api_key
+
+
+def make_delete_key_handler(path: Path):
+    def delete_api_key(job: dict, secret, log) -> dict:
+        name = (job.get("params") or {}).get("name")
+        try:
+            removed = apikeys.delete_key(path, name)
+        except ApiKeyError as e:
+            raise MaintError(e.code)
+        log(f"{name} deleted" if removed else f"{name} was not set")
+        return {"name": name, "deleted": removed}
+    return delete_api_key
+
+
+def make_discover_handler(api_keys_path: Path, providers):
+    """Lists a Provider's own candidate models (docs/TODO.md "Model auto-discovery") - never
+    writes anything into app/providers.py itself, just reports ids back for the admin to pick
+    from, the same review-before-save spirit as a hand-typed model today."""
+    def discover_models(job: dict, secret, log) -> dict:
+        provider_id = (job.get("params") or {}).get("provider_id")
+        prov = next((p for p in providers.admin_view()["providers"] if p["id"] == provider_id), None)
+        if prov is None:
+            raise MaintError("provider_not_found")
+        env = apikeys.env_for_launch(api_keys_path)
+        key_name = apikeys.provider_key_name(provider_id)
+        api_key = env.get(key_name)
+        from . import discovery
+        try:
+            if prov["kind"] == "anthropic":
+                api_key = api_key or env.get("ANTHROPIC_API_KEY")  # the plain SDK env var, same one a launch uses
+                if not api_key:
+                    raise MaintError("discover_key_required")
+                models = discovery.list_anthropic_models(api_key)
+            elif prov["kind"] == "local" and prov["base_url"]:
+                models = discovery.list_local_models(prov["base_url"], api_key)
+            else:
+                raise MaintError("provider_not_launchable")
+        except discovery.DiscoveryError as e:
+            if e.detail:
+                log(f"discover {provider_id}: {e.detail}")
+            raise MaintError(e.code)
+        log(f"discovered {len(models)} models for {provider_id}")
+        return {"provider_id": provider_id, "models": models}
+    return discover_models
+
+
+def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None, usage=None,
+                  api_keys_path: Path | None = None, providers=None, ledger=None) -> dict:
+    """`store` = archive directory, `db` = JobDB, `usage(job_ids)` = (USD, models, tokens) from the
+    ledger. `ledger`, if given, lets archive/rescue bundle and replay the raw per-step rows too."""
     root, data = Path(root), Path(data)
 
     def upload(job: dict, secret: bytearray | None, log) -> dict:
@@ -72,9 +134,17 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
     handlers = {"upload": upload}
     if store is not None and db is not None:
         from .archive import make_archive_handler, make_rescue_handler
-        handlers["archive"] = make_archive_handler(root, data, store, db, usage)
-        handlers["rescue"] = make_rescue_handler(root, store, db)
+        handlers["archive"] = make_archive_handler(root, data, store, db, usage, ledger)
+        handlers["rescue"] = make_rescue_handler(root, store, db, ledger)
     if db is not None:
         from .archive import make_reset_handler
         handlers["reset"] = make_reset_handler(root, db)
+    if store is not None:
+        from .archive import make_delete_handler
+        handlers["delete_archive"] = make_delete_handler(store)
+    if api_keys_path is not None:
+        handlers["set_api_key"] = make_set_key_handler(api_keys_path)
+        handlers["delete_api_key"] = make_delete_key_handler(api_keys_path)
+        if providers is not None:
+            handlers["discover_models"] = make_discover_handler(api_keys_path, providers)
     return handlers

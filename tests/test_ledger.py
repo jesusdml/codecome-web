@@ -99,6 +99,26 @@ def test_archiving_a_workspace_does_not_touch_the_ledger(led, tmp_path):
     assert led.usage()["total"]["steps"] == 1
 
 
+def test_export_and_import_steps_round_trip(led, tmp_path):
+    # An archive's own economic snapshot (docs/TODO.md "archive is a full freeze") - a rescue
+    # replays these verbatim, never recomputed, into whatever ledger it finds (possibly a fresh
+    # one that never had this history at all).
+    rec(led, [step("a"), step("b")], job=1)
+    rec(led, [step("c")], job=2)  # a different job: must not be swept up by job_id=1's export
+    rows = led.export_steps([1])
+    assert len(rows) == 2 and {r["part_id"] for r in rows} == {"a", "b"}
+    assert all(r["job_id"] == 1 for r in rows)
+
+    fresh = Ledger(tmp_path / "fresh" / "ledger.db")
+    assert fresh.usage()["total"]["steps"] == 0
+    assert fresh.import_steps(rows) == 2
+    assert fresh.usage()["total"]["steps"] == 2
+    assert fresh.import_steps(rows) == 0  # replaying again duplicates nothing (job_id, part_id)
+
+    assert led.export_steps([]) == []
+    assert led.export_steps([999]) == []  # no such job: empty, not an error
+
+
 def test_permissions_and_read_only_reader(led, tmp_path):
     assert stat.S_IMODE(os.stat(led.path).st_mode) == 0o660
     rec(led, [step("a")])

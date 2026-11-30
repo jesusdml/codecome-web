@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 @jesusdml
+"""app/providers.py (docs/TODO.md "Provider/Profile/Mock design", 2026-11-30): a connection plus
+its own model list, superseding "kind" on a Profile."""
+import json
+
+import pytest
+
+from app.providers import ProviderError, Providers
+
+
+def test_a_fresh_store_has_only_the_fixed_mock_provider(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    d = providers.admin_view()
+    assert [p["id"] for p in d["providers"]] == ["mock"]
+    assert d["providers"][0]["models"] == {"mockmodel": {"label": "Mock model", "enabled": True}}
+
+
+def test_write_provider_creates_a_local_one_and_an_opencode_entry(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    result = providers.write_provider("laptop", kind="local", label="Laptop Ollama",
+                                      base_url="http://localhost:11434")
+    assert result["opencode_provider_id"] == "ccw-laptop"
+    d = providers.admin_view()
+    by_id = {p["id"]: p for p in d["providers"]}
+    assert by_id["laptop"]["base_url"] == "http://localhost:11434"
+    assert by_id["laptop"]["kind"] == "local"
+    oc = json.loads((tmp_path / "opencode.json").read_text())
+    assert oc["provider"]["ccw-laptop"]["options"]["baseURL"] == "http://localhost:11434"
+
+
+def test_write_provider_with_api_key_references_the_env_placeholder(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("cloud1", kind="local", label="Cloud 1",
+                             base_url="https://api.example.com/v1", has_api_key=True)
+    oc = json.loads((tmp_path / "opencode.json").read_text())
+    assert oc["provider"]["ccw-cloud1"]["options"]["apiKey"] == "{env:CCW_CLOUD1_API_KEY}"
+
+
+def test_anthropic_provider_never_touches_opencode_json(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("anthropic-main", kind="anthropic", label="Anthropic", base_url=None,
+                             has_api_key=True)
+    assert not (tmp_path / "opencode.json").exists()
+
+
+def test_cannot_create_or_edit_the_mock_provider(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError) as e:
+        providers.write_provider("mock", kind="local", label="x", base_url="http://x")
+    assert e.value.code == "providers_invalid"
+
+
+def test_cannot_delete_the_mock_provider(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError):
+        providers.delete_provider("mock")
+
+
+def test_set_and_remove_models(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    providers.set_model("laptop", "llama3.1:8b", label="Llama 3.1 8B")
+    d = providers.admin_view()
+    by_id = {p["id"]: p for p in d["providers"]}
+    assert by_id["laptop"]["models"]["llama3.1:8b"] == {"label": "Llama 3.1 8B", "enabled": True}
+
+    providers.set_model("laptop", "llama3.1:8b", enabled=False)
+    d = providers.admin_view()
+    by_id = {p["id"]: p for p in d["providers"]}
+    assert by_id["laptop"]["models"]["llama3.1:8b"]["enabled"] is False
+
+    assert providers.remove_model("laptop", "llama3.1:8b") is True
+    assert providers.remove_model("laptop", "llama3.1:8b") is False
+
+
+def test_enabled_models_lists_only_enabled_ones_across_all_providers(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    providers.set_model("laptop", "llama3.1:8b", enabled=True)
+    providers.set_model("laptop", "qwen2.5:7b", enabled=False)
+    combos = {(m["provider_id"], m["model"]) for m in providers.enabled_models()}
+    assert ("laptop", "llama3.1:8b") in combos
+    assert ("laptop", "qwen2.5:7b") not in combos
+    assert ("mock", "mockmodel") in combos
+
+
+def test_delete_provider_removes_its_own_opencode_entry(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    providers.delete_provider("laptop")
+    assert [p["id"] for p in providers.admin_view()["providers"]] == ["mock"]
+    oc = json.loads((tmp_path / "opencode.json").read_text())
+    assert "ccw-laptop" not in oc["provider"]
+
+
+def test_provider_not_found(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError) as e:
+        providers.delete_provider("nope")
+    assert e.value.code == "provider_not_found"
+    with pytest.raises(ProviderError):
+        providers.set_model("nope", "m")
+
+
+def test_two_providers_of_the_same_kind_coexist(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("server-ollama", kind="local", label="server", base_url="http://192.0.2.10:11434")
+    providers.write_provider("laptop-ollama", kind="local", label="laptop", base_url="http://192.0.2.11:11434")
+    ids = {p["id"] for p in providers.admin_view()["providers"]}
+    assert {"server-ollama", "laptop-ollama", "mock"} <= ids
+
+
+def test_model_id_formats_providerid_slash_model(tmp_path):
+    # Confirmed against CodeCome's own tools/codecome/session.py (create_session splits on the
+    # first "/" into {"providerID": ..., "id": ...}) - never a guess.
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    providers.set_model("laptop", "llama3.1:8b")
+    assert providers.model_id("laptop", "llama3.1:8b") == "ccw-laptop/llama3.1:8b"
+
+    providers.write_provider("anthropic-main", kind="anthropic", label="Anthropic", base_url=None)
+    providers.set_model("anthropic-main", "claude-opus-4-7")
+    assert providers.model_id("anthropic-main", "claude-opus-4-7") == "anthropic/claude-opus-4-7"
+
+    assert providers.model_id("mock", "mockmodel") == "test/mockmodel"
+
+
+def test_model_id_refuses_disabled_or_unknown_models(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    providers.set_model("laptop", "llama3.1:8b", enabled=False)
+    with pytest.raises(ProviderError):
+        providers.model_id("laptop", "llama3.1:8b")
+    with pytest.raises(ProviderError):
+        providers.model_id("laptop", "nope")
+    with pytest.raises(ProviderError):
+        providers.model_id("nope", "x")
+
+
+def test_model_id_refuses_a_local_provider_with_no_base_url_yet(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url=None)
+    providers.set_model("laptop", "llama3.1:8b")
+    with pytest.raises(ProviderError) as e:
+        providers.model_id("laptop", "llama3.1:8b")
+    assert e.value.code == "provider_not_launchable"
+
+
+def test_color_defaults_and_is_picked_explicitly(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    by_id = {p["id"]: p for p in providers.admin_view()["providers"]}
+    assert by_id["laptop"]["color"] == "blue"  # default, never set
+    assert by_id["mock"]["color"] == "blue"
+
+    providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434", color="red")
+    assert {p["id"]: p for p in providers.admin_view()["providers"]}["laptop"]["color"] == "red"
+
+    providers.write_provider("laptop", kind="local", label="Laptop renamed", base_url="http://localhost:11434")
+    assert {p["id"]: p for p in providers.admin_view()["providers"]}["laptop"]["color"] == "red"  # kept, not reset
+
+    combo = next(m for m in providers.enabled_models() if m["provider_id"] == "mock")
+    assert combo["color"] == "blue"
+
+
+def test_bad_color_is_rejected(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError) as e:
+        providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://x", color="purple")
+    assert e.value.code == "providers_invalid"
+
+
+def test_bad_provider_id_gets_its_own_error_code(tmp_path):
+    # Case is NOT bad anymore (user, 2026-11-30: "no reason a name can't start with a capital
+    # letter") - the generic "providers_invalid" used to read like file corruption, not "fix this".
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError) as e:
+        providers.write_provider("bad/id", kind="local", label="x", base_url="http://x")
+    assert e.value.code == "provider_id_invalid"
+
+
+def test_provider_id_accepts_free_form_text(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("Capitalized Provider", kind="local", label="x", base_url="http://x")
+    assert any(p["id"] == "Capitalized Provider" for p in providers.admin_view()["providers"])
+
+
+def test_opencode_slug_is_always_a_safe_ascii_id(tmp_path):
+    from app.providers import _opencode_slug
+    assert _opencode_slug("Capitalized Provider") == "capitalized-provid"
+    assert _opencode_slug("7 Café!!") == "7-caf"
+    assert _opencode_slug("") == "provider"
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("Capitalized Provider", kind="local", label="x", base_url="http://localhost:9")
+    oc = json.loads((tmp_path / "opencode.json").read_text())
+    assert "ccw-capitalized-provid" in oc["provider"]
+
+
+def test_bad_kind_or_id_is_rejected(tmp_path):
+    providers = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError):
+        providers.write_provider("x", kind="bogus", label="x", base_url=None)
+    with pytest.raises(ProviderError):
+        providers.write_provider("Not Valid!", kind="anthropic", label="x", base_url=None)

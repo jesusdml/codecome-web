@@ -29,7 +29,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=@PROTECT_HOME@
 ProtectSystem=strict
-ReadWritePaths=@DATA@
+ReadWritePaths=@DATA@ @PREFIX@/config
 
 [Install]
 WantedBy=multi-user.target

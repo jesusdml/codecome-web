@@ -219,3 +219,33 @@ def test_new_name_edits_only_that_line(env):
     assert work(root, data)["status"] == "done"
     assert (root / "codecome.yml").read_text() == cfg.replace("name: viejo", 'name: "Tienda v2"')
     assert c.get("/api/settings").json()["archive_confirm"] == "Tienda v2"
+
+
+def test_sample_project_goes_through_the_normal_upload_flow(env):
+    # User, 2026-11-30: trying the mock should not need an archive of your own.
+    root, data = env
+    c = client()
+    r = c.post("/api/upload/sample", json={})
+    assert r.status_code == 201
+    up = r.json()
+    assert up["size"] > 0 and (data / "uploads" / (up["id"] + ".part")).is_file()
+    r = c.post(f"/api/upload/{up['id']}/extract", json={"project": "Sample app"})
+    assert r.status_code == 201
+    job = work(root, data)
+    assert job["status"] == "done", job
+    assert (root / "src" / "app.py").is_file() and (root / "src" / "requirements.txt").is_file()
+    assert job["result"]["project"] == "Sample app" and job["result"]["files"] == 3
+
+
+def test_sample_project_respects_the_same_rules(env):
+    root, data = env
+    assert client("bob").post("/api/upload/sample", json={}).status_code == 403  # not an admin
+    (root / "src").mkdir()
+    (root / "src" / "x.py").write_text("print(1)\n")
+    assert client().post("/api/upload/sample", json={}).status_code == 409  # src/ already has code
+
+
+def test_sample_project_missing_is_a_clean_error(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "SAMPLE_DIR", tmp_path / "nowhere")
+    r = client().post("/api/upload/sample", json={})
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "sample_unavailable"

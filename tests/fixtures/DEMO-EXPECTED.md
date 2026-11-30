@@ -1,4 +1,4 @@
-# demo-src: expected findings (kept OUTSIDE src/ so the auditor gets no hints)
+# config/mock/sample-src (the "sample project"): expected findings (kept OUTSIDE src/ so the auditor gets no hints)
 
 Intentionally vulnerable test target, ~45 lines of Python (stdlib only).
 

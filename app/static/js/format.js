@@ -13,6 +13,7 @@ export const secs = s => {
   if (s < 3600) return t("dur.ms", { m: Math.floor(s / 60), s: String(s % 60).padStart(2, "0") });
   return t("dur.hm", { h: Math.floor(s / 3600), m: String(Math.floor(s % 3600 / 60)).padStart(2, "0") });
 };
+export const usd = n => n >= 100 ? "$" + Math.round(n) : n >= 1 ? "$" + n.toFixed(2) : "$" + n.toFixed(3);
 export const mb = b => (b / 1048576).toFixed(0) + " MB";
 export const rate = b => b > 1048576 ? (b / 1048576).toFixed(1) + " MB/s" : (b / 1024).toFixed(0) + " KB/s";
 export const chip = (txt, cls) => html`<span class=${"chip c-" + cls}>${txt}</span>`;

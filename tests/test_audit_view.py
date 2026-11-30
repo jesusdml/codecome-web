@@ -201,3 +201,16 @@ def test_stopped_worker_does_not_hide_the_next_step(tmp_path):
 def test_queued_job_is_reported_as_the_next_thing(tmp_path):
     d = build(scenarios(tmp_path)["empty"], jobs=[job(3, "phase-1", "queued")])
     assert d["next"] == {"code": "running", "params": {"job": 3}}
+
+
+def test_project_name_hides_after_archive_or_reset(tmp_path):
+    # 2026-11-30: a deleted audit's name must not keep showing - archive/reset write EMPTY_MARKER
+    # instead of leaving the old name in codecome.yml, and project_name() treats it as "no name".
+    from app.audit_view import project_name
+    from app.project_cfg import set_empty, set_name
+
+    cfg = tmp_path / "codecome.yml"
+    assert set_name(cfg, "Prueba de Cartón piedra") is True
+    assert project_name(tmp_path) == "Prueba de Cartón piedra"
+    assert set_empty(cfg) is True
+    assert project_name(tmp_path) is None

@@ -2,26 +2,36 @@
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """Run profiles: a name -> the environment variables a phase is launched with.
 
-The browser only sends the NAME. The variables come from a server-side file and only
-keys with known prefixes are accepted (never PATH, LD_PRELOAD...). API keys do NOT go
-here: they live in the worker's EnvironmentFile.
+The browser only sends the NAME (and, admin-only, a per-phase model pick). The variables come
+from a server-side file and only keys with known prefixes are accepted (never PATH, LD_PRELOAD...).
+API keys do NOT go here: they live in the worker's EnvironmentFile.
+
+Provider/Profile/Mock design (docs/TODO.md, 2026-11-30): a Profile is just a name, its own extra
+env vars, and a per-phase pick of a Provider's model ("<provider_id>/<model>", app/providers.py) -
+it no longer has its own `kind`/`base_url`/`provider_id`/model catalog, which now live on Provider.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import re
 from pathlib import Path
 
 from .jobs import CodedError
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+# Free-form, like project_cfg.py's own project-name field (user, 2026-11-30: "no reason a name
+# can't start with a capital letter" - this is a display name/storage key, not a slug a human
+# needs to type by a strict convention). Trailing space/dot is still refused below, same as there.
+NAME_RE = re.compile(r"^[\w][\w .\-]{0,59}$")
 ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "MOCKLLM_", "OLLAMA_")
 MAX_VALUE = 512
 PHASE_KEYS = ("1", "2", "3", "4", "5", "6")
+COMBO_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}/[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,79}$")  # provider_id/model
 
-DEFAULT = {"default": "default", "profiles": {"default": {"enabled": True, "env": {}, "phase_env": {}}}, "models": {}}
+DEFAULT = {"default": "default", "profiles": {"default": {"enabled": True, "env": {}, "phase_env": {}, "phase_models": {}}}}
 
 
 class ProfileError(CodedError):
@@ -39,6 +49,22 @@ def _check_env(env, name: str) -> dict:
     return dict(env)
 
 
+LEGACY_COMBOS = {"mock/mock": "mock/mockmodel"}  # the mock's model id was wrong in 1.2 development builds
+
+
+def _check_phase_models(pm, name: str) -> dict:
+    if not isinstance(pm, dict) or any(k not in PHASE_KEYS for k in pm):
+        raise ProfileError("profiles_invalid", reason="phase_models", name=name)
+    out = {}
+    for k, v in pm.items():
+        if v is None:
+            continue
+        if not isinstance(v, str) or not COMBO_RE.match(v):
+            raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=k)
+        out[k] = LEGACY_COMBOS.get(v, v)
+    return out
+
+
 def _validate(data) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("profiles"), dict) or not data["profiles"]:
         raise ProfileError("profiles_invalid", reason="structure")
@@ -52,35 +78,20 @@ def _validate(data) -> dict:
         if not isinstance(phase_env, dict) or any(k not in PHASE_KEYS for k in phase_env):
             raise ProfileError("profiles_invalid", reason="phase_env", name=name)
         out[name] = {"enabled": bool(p.get("enabled", True)), "env": env,
-                     "phase_env": {k: _check_env(v, name) for k, v in phase_env.items()}}
+                     "phase_env": {k: _check_env(v, name) for k, v in phase_env.items()},
+                     "phase_models": _check_phase_models(p.get("phase_models", {}), name)}
     default = data.get("default")
     if default not in out:
         raise ProfileError("profiles_invalid", reason="default")
-    # Model catalog: what the browser may pick per phase. It only ever sends a catalog NAME.
-    models = {}
-    raw = data.get("models", {})
-    if not isinstance(raw, dict):
-        raise ProfileError("profiles_invalid", reason="models")
-    for mname, m in raw.items():
-        if not NAME_RE.fullmatch(str(mname)) or not isinstance(m, dict):
-            raise ProfileError("profiles_invalid", reason="model_name", name=str(mname))
-        phases = m.get("phases", list(PHASE_KEYS))
-        label = m.get("label", mname)
-        env = _check_env(m.get("env", {}), mname)
-        if (not isinstance(phases, list) or any(k not in PHASE_KEYS for k in phases)
-                or not isinstance(label, str) or len(label) > 60 or "CODECOME_MODEL" not in env):
-            raise ProfileError("profiles_invalid", reason="model", name=mname)
-        models[mname] = {"label": label, "phases": [k for k in PHASE_KEYS if k in phases],
-                         "enabled": bool(m.get("enabled", True)), "env": env,
-                         "local": bool(m.get("local", False)), "provider": str(m.get("provider", ""))[:30]}
-    return {"default": default, "profiles": out, "models": models}
+    return {"default": default, "profiles": out}
 
 
 class Profiles:
-    def __init__(self, path: Path, settings=None, langs: tuple[str, ...] = ("en", "es")):
+    def __init__(self, path: Path, settings=None, langs: tuple[str, ...] = ("en", "es"), providers=None):
         self.path = Path(path)
         self.settings = settings  # app.settings.Settings or None
         self.langs = langs
+        self.providers = providers  # app.providers.Providers or None - resolves a phase's model pick
 
     def base(self) -> dict:
         """The server file alone, without the web settings."""
@@ -101,24 +112,15 @@ class Profiles:
         return d
 
     def _overlay(self, d: dict, raw: dict) -> None:
-        # Web settings may only toggle/restrict catalog entries and pick defaults among them.
+        # Web settings may only pick the active profile among the ones that already exist.
         from .settings import SettingsError, validate
         try:
-            s = validate({k: raw[k] for k in ("default_lang", "active_profile", "models", "profile_models") if k in raw},
-                         catalog=set(d["models"]), profiles=set(d["profiles"]), langs=self.langs)
+            s = validate({k: raw[k] for k in ("default_lang", "active_profile") if k in raw}, profiles=set(d["profiles"]), langs=self.langs)
         except SettingsError:
             return  # a stale or broken settings file never breaks launches: the server file rules
         ap = s["active_profile"]
         if ap and d["profiles"][ap]["enabled"]:
             d["default"] = ap  # the profile every launch uses (chosen on the Settings page)
-        for name, m in s["models"].items():
-            d["models"][name].update(m)
-        for prof, per in s["profile_models"].items():
-            for k, name in per.items():
-                m = d["models"][name]
-                if m["enabled"] and k in m["phases"]:
-                    pe = d["profiles"][prof]["phase_env"]
-                    pe[k] = {**pe.get(k, {}), **m["env"]}
 
     def default_lang(self) -> str | None:
         if self.settings is None:
@@ -127,26 +129,100 @@ class Profiles:
         return lang if lang in self.langs else None
 
     def public(self) -> dict:
-        """What the browser sees: names and whether they can be used. Never the variables."""
+        """What the browser sees: names, whether they can be used, and each phase's model pick."""
         d = self._read()
-        by_model = {m["env"]["CODECOME_MODEL"]: n for n, m in d["models"].items() if m["enabled"]}
-
-        def defaults(p):  # which catalog entry each phase uses when the user picks nothing
-            base = p["env"].get("CODECOME_MODEL")
-            return {k: by_model.get(p["phase_env"].get(k, {}).get("CODECOME_MODEL", base)) for k in PHASE_KEYS}
-
         return {"default": d["default"],
-                "profiles": [{"name": n, "enabled": p["enabled"], "models": defaults(p)} for n, p in d["profiles"].items()],
-                "models": [{"name": n, "label": m["label"], "phases": m["phases"], "local": m["local"]}
-                           for n, m in d["models"].items() if m["enabled"]]}
+                "profiles": [{"name": n, "enabled": p["enabled"], "phase_models": dict(p["phase_models"])}
+                            for n, p in d["profiles"].items()]}
 
     def admin_view(self) -> dict:
-        """For the Settings page: the whole catalog (also disabled entries), still without env or ids."""
-        d = self._read()
+        """For the Settings page: the whole profile catalog (also disabled entries)."""
         pub = self.public()
-        return {"catalog": [{"name": n, "label": m["label"], "local": m["local"], "provider": m["provider"],
-                             "enabled": m["enabled"], "phases": m["phases"]} for n, m in d["models"].items()],
-                "profiles": pub["profiles"], "default_profile": pub["default"]}
+        return {"profiles": pub["profiles"], "default_profile": pub["default"]}
+
+    def write_profile(self, name: str, *, enabled: bool = True) -> None:
+        """Add a profile (if `name` is new) or edit its enabled flag (docs/TODO.md
+        'Provider/Profile/Mock design'). Its per-phase model picks are set separately
+        (set_phase_model) - a brand-new profile starts with none."""
+        if not NAME_RE.fullmatch(name) or name.endswith((" ", ".")):
+            # A dedicated code, not the generic "profiles_invalid" (file corruption) - this is
+            # user input, and deserves a message that actually says what's wrong with it.
+            raise ProfileError("profile_name_invalid", name=name)
+        d = self.base()
+        existing = d["profiles"].get(name, {"env": {}, "phase_env": {}, "phase_models": {}})
+        d["profiles"][name] = {**existing, "enabled": enabled}
+        self._write(_validate(d))
+
+    def set_phase_model(self, name: str, phase: str, combo: str | None) -> None:
+        """Assign (or clear, `combo=None`) the "<provider_id>/<model>" a phase launches with under
+        this profile. Checked against the live Provider catalog when one is wired in - never lets
+        a profile point at a disabled or nonexistent model."""
+        if phase not in PHASE_KEYS:
+            raise ProfileError("profiles_invalid", reason="phase", name=name)
+        d = self.base()
+        if name not in d["profiles"]:
+            raise ProfileError("profile_not_found")
+        if combo is not None:
+            if not COMBO_RE.match(combo):
+                raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=phase)
+            if self.providers is not None:
+                pid, _, mname = combo.partition("/")
+                if not any(m["provider_id"] == pid and m["model"] == mname for m in self.providers.enabled_models()):
+                    raise ProfileError("model_not_found")
+        pm = dict(d["profiles"][name].get("phase_models", {}))
+        if combo is None:
+            pm.pop(phase, None)
+        else:
+            pm[phase] = combo
+        d["profiles"][name] = {**d["profiles"][name], "phase_models": pm}
+        self._write(_validate(d))
+
+    def rename_profile(self, old_name: str, new_name: str, user: str = "system") -> None:
+        """Rename a profile in place, keeping its env/phase_env/phase_models. Best-effort carries
+        the rename into settings.json's overlay too (active_profile), since that references the
+        profile by name and would otherwise silently point at nothing until the admin re-saves
+        Settings (settings.validate() drops an unknown-profile reference rather than erroring)."""
+        if old_name == new_name:
+            return
+        if not NAME_RE.fullmatch(new_name) or new_name.endswith((" ", ".")):
+            raise ProfileError("profile_name_invalid", name=new_name)
+        d = self.base()
+        if old_name not in d["profiles"]:
+            raise ProfileError("profile_not_found")
+        if new_name in d["profiles"]:
+            raise ProfileError("profiles_invalid", reason="name_taken", name=new_name)
+        d["profiles"][new_name] = d["profiles"].pop(old_name)
+        if d["default"] == old_name:
+            d["default"] = new_name
+        self._write(_validate(d))
+        if self.settings is not None:
+            raw = self.settings.read_raw()
+            if raw.get("active_profile") == old_name:
+                raw["active_profile"] = new_name
+                self.settings.write(raw, user)
+
+    def delete_profile(self, name: str) -> None:
+        d = self.base()
+        if name not in d["profiles"]:
+            raise ProfileError("profile_not_found")
+        if len(d["profiles"]) <= 1:
+            raise ProfileError("profiles_invalid", reason="last_profile", name=name)
+        if d["default"] == name:
+            raise ProfileError("profiles_invalid", reason="is_default", name=name)
+        del d["profiles"][name]
+        self._write(_validate(d))
+
+    def _write(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".profiles-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1, ensure_ascii=False)
+            os.chmod(tmp, 0o660)  # the worker (another user, same group) must read it
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def resolve(self, name: str | None) -> str:
         d = self._read()
@@ -160,20 +236,25 @@ class Profiles:
     def check_model(self, model: str | None, action: str) -> str | None:
         if model is None:
             return None
-        m = self._read()["models"].get(model)
-        if m is None or not m["enabled"]:
+        model = LEGACY_COMBOS.get(model, model)
+        if not isinstance(model, str) or not COMBO_RE.match(model) or self.providers is None:
             raise ProfileError("model_not_found")
-        if action.removeprefix("phase-") not in m["phases"]:
-            raise ProfileError("model_not_allowed", model=model)
+        pid, _, mname = model.partition("/")
+        if not any(m["provider_id"] == pid and m["model"] == mname for m in self.providers.enabled_models()):
+            raise ProfileError("model_not_found")
         return model
 
     def env(self, name: str | None, action: str | None = None, model: str | None = None) -> dict[str, str]:
         d = self._read()
         p = d["profiles"][self.resolve(name)]
         out = dict(p["env"])
-        if action:
-            out.update(p["phase_env"].get(action.removeprefix("phase-"), {}))
-        if model is not None:  # the user's pick for this job wins over the profile default
-            self.check_model(model, action or "")
-            out.update(d["models"][model]["env"])
+        phase = (action or "").removeprefix("phase-")
+        if phase:
+            out.update(p["phase_env"].get(phase, {}))
+        combo = model if model is not None else p["phase_models"].get(phase)
+        if combo is not None:  # the job's own pick wins over the profile's per-phase default
+            combo = LEGACY_COMBOS.get(combo, combo)
+            self.check_model(combo, action or "")
+            pid, _, mname = combo.partition("/")
+            out["CODECOME_MODEL"] = self.providers.model_id(pid, mname)
         return out

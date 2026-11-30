@@ -1,0 +1,35 @@
+{
+  "_note": "Ships with three Providers (docs/TODO.md 'Provider/Profile/Mock design'): 'mock' works right away, no setup. The other two are PLACEHOLDERS - edit sample-local's base_url to your real Ollama/OpenAI-compatible endpoint and sample-anthropic's API key, then save each once (from the Settings page) to register it for real. See the 'First steps' page in the app.",
+  "providers": {
+    "mock": {
+      "kind": "mock",
+      "label": "Mock",
+      "base_url": null,
+      "has_api_key": false,
+      "color": "blue",
+      "opencode_provider_id": "test",
+      "models": {
+        "mock": {
+          "label": "Mock model",
+          "enabled": true
+        }
+      }
+    },
+    "sample-local": {
+      "kind": "local",
+      "label": "Sample local provider",
+      "base_url": "http://localhost:11434/v1",
+      "has_api_key": false,
+      "color": "green",
+      "models": {}
+    },
+    "sample-anthropic": {
+      "kind": "anthropic",
+      "label": "Sample Anthropic provider",
+      "base_url": null,
+      "has_api_key": false,
+      "color": "orange",
+      "models": {}
+    }
+  }
+}

@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from app.project_cfg import ProjectNameError, clean_name, read_name, set_name
+from app.project_cfg import EMPTY_MARKER, EMPTY_SKELETON, ProjectNameError, clean_name, read_name, set_empty, set_name
 
 
 def test_creates_when_missing(tmp_path):
@@ -55,7 +55,33 @@ def test_symlink_target_refused(tmp_path):
         set_name(link, "y")
 
 
-@pytest.mark.parametrize("bad", ["", "   ", "a" * 81, "x/y", "..", "name."])
+@pytest.mark.parametrize("bad", ["", "   ", "a" * 81, "x/y", "..", "name.", EMPTY_MARKER])
 def test_bad_names_rejected(bad):
     with pytest.raises(ProjectNameError):
         clean_name(bad)
+
+
+def test_set_empty_resets_to_the_blank_skeleton(tmp_path):
+    # 2026-11-30: a deleted audit must leave NO trace, not just its name - SEEN FOR REAL: a fresh
+    # upload still showed the PREVIOUS audit's scope/agents, because the old set_empty() only
+    # ever touched the name line. archive/reset call this instead of set_name() once the
+    # workspace is empty.
+    p = tmp_path / "codecome.yml"
+    p.write_text('project:\n  name: "Prueba de Cartón piedra"\n'
+                 'audit:\n  scope:\n    include: ["src/**"]\n'
+                 'agents:\n  recon:\n    model: llama3.1:8b\n')
+    before = p.stat()
+    assert set_empty(p) is True
+    after = p.stat()
+    assert after.st_ino == before.st_ino  # same inode/owner/mode, same as set_name()
+    assert p.read_text() == EMPTY_SKELETON
+    assert read_name(p.read_text()) == EMPTY_MARKER
+    assert "src/**" not in p.read_text()  # the previous audit's scope is gone
+    assert "llama3.1" not in p.read_text()  # and its agent model pins
+    assert set_empty(p) is False  # already empty: no-op, not an error
+
+
+def test_set_empty_creates_the_skeleton_when_missing(tmp_path):
+    p = tmp_path / "codecome.yml"
+    assert set_empty(p) is True
+    assert p.read_text() == EMPTY_SKELETON

@@ -14,12 +14,15 @@ from app.jobs import JobDB
 from app.maintenance import make_handlers
 from app.ledger import Ledger
 from app.profiles import Profiles
+from app.providers import Providers
 from app.settings import Settings
 from app.runner import Runner, work_loop
 from app.safe_extract import cleanup_staging
 
 ROOT = Path(os.environ.get("CODECOME_ROOT", "/opt/CodeCome"))
 DATA = Path(os.environ.get("CODECOME_DATA", Path(__file__).resolve().parent / "data"))
+# Written by this worker only (0600), read fresh at every launch - never by the web process.
+API_KEYS_PATH = Path(os.environ.get("CODECOME_API_KEYS", str(Path.home() / "api_keys.env")))
 
 if __name__ == "__main__":
     stop = False
@@ -31,8 +34,10 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, _term)
     signal.signal(signal.SIGINT, _term)
     db = JobDB(DATA / "jobs.db")
+    providers = Providers(Path(os.environ.get("CODECOME_PROVIDERS", Path(__file__).resolve().parent / "config" / "providers.json")))
     profiles = Profiles(Path(os.environ.get("CODECOME_PROFILES", Path(__file__).resolve().parent / "config" / "profiles.json")),
-                        Settings(DATA / "settings.json"))  # what the Settings page chose
+                        Settings(DATA / "settings.json"),  # what the Settings page chose
+                        providers=providers)  # resolves a phase's model pick into CODECOME_MODEL
     ledger = Ledger(DATA / "ledger.db")
     ledger.load_prices(Path(os.environ.get("CODECOME_PRICES", Path(__file__).resolve().parent / "config" / "prices.json")))
     # Leftovers of a crash: secrets of jobs that never ran, half-extracted staging dirs.
@@ -40,9 +45,11 @@ if __name__ == "__main__":
     cleanup_staging(ROOT)
     uploads.clear(DATA / "uploads", max_age=uploads.MAX_AGE_S)
     store = Path(os.environ.get("CODECOME_ARCHIVES", "/opt/codecome-archives"))
-    def usage(job_ids):  # what an audit's jobs spent, and with which models (for its archive card)
-        return (ledger.usage(job_ids=job_ids)["total"]["cost"],
-                [g["key"] for g in ledger.usage(job_ids=job_ids, group="model")["groups"]])
-    maintenance = make_handlers(ROOT, DATA, store=store, db=db, usage=usage)  # upload, archive, rescue, reset
+    def usage(job_ids):  # what an audit's jobs spent, with which models, and how many tokens (archive card)
+        total = ledger.usage(job_ids=job_ids)["total"]
+        return (total["cost"], [g["key"] for g in ledger.usage(job_ids=job_ids, group="model")["groups"]],
+                sum(total["tokens"].values()))
+    maintenance = make_handlers(ROOT, DATA, store=store, db=db, usage=usage, api_keys_path=API_KEYS_PATH,
+                                providers=providers, ledger=ledger)
     work_loop(db, Runner(db, ROOT, profiles=profiles, ledger=ledger, maintenance=maintenance,
-                         secrets_dir=DATA / "secrets"), DATA / "logs", lambda: stop)
+                         secrets_dir=DATA / "secrets", api_keys_path=API_KEYS_PATH), DATA / "logs", lambda: stop)

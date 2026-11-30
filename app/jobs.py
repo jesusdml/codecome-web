@@ -21,7 +21,8 @@ from .itemdb import FindingNotFound, ItemDB, validate_id
 ACTIONS = tuple(f"phase-{i}" for i in range(1, 7))
 # Maintenance jobs (v1.1): file work on the workspace done by the worker in Python, never `make`.
 # Exclusive: one may only start with nothing else active, and no phase starts while one is active.
-MAINT_ACTIONS = ("archive", "rescue", "upload", "reset")
+MAINT_ACTIONS = ("archive", "rescue", "upload", "reset", "delete_archive", "set_api_key", "delete_api_key",
+                 "discover_models")
 TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # archive id / upload id
 # Per-finding phases: the status the finding must be in to launch them.
 NEEDS_FINDING = {"phase-4": "PENDING", "phase-5": "CONFIRMED"}
@@ -220,16 +221,66 @@ class JobDB:
             c.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(result), job_id))
 
     # ---------- archive / rescue bookkeeping (worker) ----------
-    def tag_audit(self, archive_id: str) -> int:
-        """The finished phase jobs of the current audit now belong to `archive_id` (hidden)."""
+    def tag_audit(self, archive_id: str, *, maintenance: bool = False) -> int:
+        """The finished jobs of the current audit now belong to `archive_id` (hidden). Phase jobs
+        always; with `maintenance` also the finished upload/archive/rescue/discover/key jobs (user,
+        2026-11-30: after a reset the Jobs list still showed the old ones). Queued and running jobs,
+        including the one doing this very archive or reset, are never touched."""
         with self._conn() as c:
+            if maintenance:
+                return c.execute("UPDATE jobs SET audit=? WHERE audit IS NULL AND status NOT IN ('queued','running')",
+                                 (archive_id,)).rowcount
             return c.execute(
                 f"UPDATE jobs SET audit=? WHERE audit IS NULL AND action IN ({_IN_PHASES}) AND status NOT IN ('queued','running')",
                 (archive_id, *ACTIONS)).rowcount
 
+    def audit_job_ids(self, archive_id: str) -> list[int]:
+        with self._conn() as c:
+            return [r["id"] for r in c.execute("SELECT id FROM jobs WHERE audit=?", (archive_id,))]
+
     def untag_audit(self, archive_id: str) -> int:
         with self._conn() as c:
             return c.execute("UPDATE jobs SET audit=NULL WHERE audit=?", (archive_id,)).rowcount
+
+    def restore_jobs(self, rows: list[dict], keep=()) -> tuple[list[int], list[int]]:
+        """Rescue: puts back the audit's finished phase jobs from the archive's own `web/jobs.json`,
+        under their ORIGINAL ids (the ledger keys its rows by job id), as part of the current audit.
+        An id that already exists is never touched: it belongs to some other job. Returns
+        (restored ids, skipped ids) so the caller replays ledger rows only for the former."""
+        done, skipped = [], []
+        with self._conn() as c:
+            for r in rows:
+                if not isinstance(r, dict) or not isinstance(r.get("id"), int) or isinstance(r.get("id"), bool):
+                    continue
+                if r.get("action") not in ACTIONS or r.get("status") not in FINAL:
+                    continue
+                if r["id"] in keep:  # this archive's own row, still here: nothing to do
+                    continue
+                cur = c.execute("SELECT action,created_at,audit FROM jobs WHERE id=?", (r["id"],)).fetchone()
+                if (cur and str(cur["audit"] or "").startswith("discarded-") and cur["action"] == r["action"]
+                        and cur["created_at"] == float(r.get("created_at") or 0)):
+                    # The same job, set aside as "discarded" by a Reset after this archive was made
+                    # (seen for real 2026-11-30): it is this audit's again, not a stranger's.
+                    c.execute("UPDATE jobs SET audit=NULL WHERE id=?", (r["id"],))
+                    done.append(r["id"])
+                    continue
+                if cur:
+                    skipped.append(r["id"])
+                    continue
+
+                def enc(v):
+                    return None if v is None else json.dumps(v)
+                err = r.get("error")
+                c.execute(
+                    "INSERT INTO jobs(id,action,finding,status,requested_by,created_at,started_at,finished_at,exit_code,"
+                    "error,cancel_requested,log_path,live,profile,produced,model,target,secret,audit,result,params)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,?,?,?,NULL,NULL,NULL,?,?)",
+                    (r["id"], r["action"], r.get("finding"), r["status"], str(r.get("requested_by") or "?"),
+                     float(r.get("created_at") or 0), r.get("started_at"), r.get("finished_at"), r.get("exit_code"),
+                     json.dumps(err) if isinstance(err, dict) else err,
+                     r.get("profile"), enc(r.get("produced")), r.get("model"), enc(r.get("result")), enc(r.get("params"))))
+                done.append(r["id"])
+        return done, skipped
 
     def export_marks(self) -> list[dict]:
         with self._conn() as c:

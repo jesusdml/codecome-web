@@ -106,6 +106,40 @@ class Ledger:
             c.execute("COMMIT")
         return added
 
+    def export_steps(self, job_ids: list[int]) -> list[dict]:
+        """Every raw usage_step row for these job ids (user, 2026-11-30: archiving should freeze a
+        full economic snapshot, not just a rolled-up total - this is what an archive bundles so
+        rescue can replay it, not recompute an approximation)."""
+        if not job_ids:
+            return []
+        cols = ("project", "user", "job_id", "phase", "finding", "session_id", "part_id", "ts", "provider",
+               "model", "profile", "kind", "input", "output", "reasoning", "cache_read", "cache_write",
+               "reported_cost", "synthetic")
+        with self._conn() as c:
+            q = ",".join("?" * len(job_ids))
+            rows = c.execute(f"SELECT {','.join(cols)} FROM usage_step WHERE job_id IN ({q})", job_ids).fetchall()
+        return [dict(r) for r in rows]
+
+    def import_steps(self, rows: list[dict]) -> int:
+        """Re-inserts raw usage_step rows exactly as `export_steps` produced them - never
+        recomputed. `INSERT OR IGNORE` on the same (job_id, part_id) key as `record()`, so
+        replaying rows a rescue finds already present (nothing was ever deleted) is a safe no-op."""
+        added = 0
+        with self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            for r in rows:
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO usage_step(project,user,job_id,phase,finding,session_id,part_id,ts,"
+                    "provider,model,profile,kind,input,output,reasoning,cache_read,cache_write,reported_cost,synthetic)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (r.get("project"), r.get("user"), r.get("job_id"), r.get("phase"), r.get("finding"),
+                     r.get("session_id"), r.get("part_id"), r.get("ts"), r.get("provider"), r.get("model"),
+                     r.get("profile"), r.get("kind"), r.get("input"), r.get("output"), r.get("reasoning"),
+                     r.get("cache_read"), r.get("cache_write"), r.get("reported_cost"), r.get("synthetic")))
+                added += cur.rowcount
+            c.execute("COMMIT")
+        return added
+
     def load_prices(self, path: Path) -> int:
         """config/prices.json: {"models": {"<model>": [{"valid_from","input","output","cache_read","cache_write"}]}}.
         Upserts, so a corrected price applies retroactively (cost is computed on read)."""

@@ -76,3 +76,10 @@ def test_every_named_import_between_modules_exists():
                 if mod in exports and n not in exports[mod]:
                     missing.append(f"{f.name}: {n} from {mod}")
     assert not missing, missing
+
+
+def test_report_links_to_findings_go_to_the_findings_page():
+    # CodeCome's report links a finding by its repository path, which means nothing to the browser:
+    # seen for real 2026-11-30, the Title links in the Findings summary did nothing.
+    js = (STATIC / "js" / "views" / "Report.js").read_text(encoding="utf-8")
+    assert "FINDING_HREF" in js and '"#/finding/" + f[1]' in js

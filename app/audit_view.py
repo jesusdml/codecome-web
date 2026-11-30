@@ -17,6 +17,7 @@ from . import audit, phases
 from .gates import GateRunner, launch_reasons
 from .itemdb import ItemDB
 from .jobs import ACTIVE
+from .project_cfg import EMPTY_MARKER
 from .runner import _kind as artifact_kind
 
 GATE_MAX_AGE = 15.0  # the page polls every 2 s; do not spawn gate processes at that rate
@@ -50,14 +51,16 @@ def _reference(js: list[dict], last: dict | None) -> dict | None:
 
 
 def project_name(root: Path) -> str | None:
-    """codecome.yml `project.name` (written by whoever set up the workspace): shown as text only."""
+    """codecome.yml `project.name` (written by whoever set up the workspace): shown as text only.
+    None both when nothing is set and when it is EMPTY_MARKER (no active project, set by an
+    archive/reset) - a deleted audit's name must not keep showing (user, 2026-11-30)."""
     try:
         p = Path(root) / "codecome.yml"
         if p.is_symlink() or p.stat().st_size > 64 * 1024:
             return None
         cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         name = (cfg.get("project") or {}).get("name") if isinstance(cfg, dict) else None
-        return str(name)[:80] if name else None
+        return str(name)[:80] if name and name != EMPTY_MARKER else None
     except (OSError, ValueError, yaml.YAMLError, AttributeError):
         return None
 

@@ -6,9 +6,11 @@ magic-byte check. Extraction is the worker's job (`app/maintenance.py`, `app/saf
 """
 from __future__ import annotations
 
+import io
 import os
 import re
 import secrets
+import tarfile
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -85,3 +87,30 @@ async def receive(chunks: AsyncIterator[bytes], base: Path, max_bytes: int) -> t
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+
+def make_sample(sample_dir: Path, base: Path) -> tuple[str, int]:
+    """The bundled sample project (config/mock/sample-src) as a pending upload: a .tar.gz built here
+    from the directory's own files, so the worker extracts it through the very same path as any
+    archive the user uploads (same checks, same naming). Returns (id, size)."""
+    sample_dir, base = Path(sample_dir), Path(base)
+    files = sorted(p for p in sample_dir.rglob("*") if p.is_file() and not p.is_symlink()) if sample_dir.is_dir() else []
+    if not files:
+        raise UploadError("sample_unavailable", 404)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for f in files:
+            data = f.read_bytes()
+            ti = tarfile.TarInfo("sample-app/" + f.relative_to(sample_dir).as_posix())
+            ti.size, ti.mode, ti.mtime = len(data), 0o644, 0
+            tf.addfile(ti, io.BytesIO(data))
+    raw = buf.getvalue()
+    base.mkdir(mode=0o2770, parents=True, exist_ok=True)
+    upload_id = secrets.token_hex(16)
+    fd = os.open(base / (upload_id + SUFFIX), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    try:
+        os.fchmod(fd, 0o640)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return upload_id, len(raw)

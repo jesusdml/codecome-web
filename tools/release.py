@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BRANCH = "public"
 
 ALLOW = [  # paths (files or directories) that are published
-    "app", "tests", "tools", "config/profiles.example.json", "config/prices.json", "config/mock",
+    "app", "tests", "tools", "config/profiles.example.json", "config/providers.example.json", "config/opencode.example.json", "config/prices.json", "config/mock",
     "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "worker.py", "run.sh",
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", ".env.example", ".gitignore",
     "README.md", "ROADMAP.md", "SECURITY.md", "LICENSE", "AGPL-LICENSE", "NOTICE", ".github", "media",
@@ -51,6 +51,8 @@ SECRET = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[
 # Known, intentional matches (test data that must contain such a string): file -> pattern
 ALLOWED_HITS = {
     "tests/test_api.py": "BEGIN PRIVATE KEY",         # proves /ca.crt never serves a key (no key body)
+    "tests/test_apikeys.py": "sk-ant-abcdef1234",    # made-up value: proves a key is masked to its last 4 characters
+    "tools/release.py": "sk-ant-abcdef1234",       # the line above names it
 }
 
 

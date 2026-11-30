@@ -5,14 +5,13 @@ import { Icon } from "/static/js/components/Icon.js";
 import { api } from "/static/js/api.js";
 import { t, has } from "/static/js/i18n.js";
 import { usePoll } from "/static/js/poll.js";
-import { secs } from "/static/js/format.js";
+import { secs, usd } from "/static/js/format.js";
 
 // Hand-drawn SVG, no chart library: colours come from CSS classes (the CSP forbids inline styles),
 // and tooltips are native <title> elements so they work without any script.
 const TK = ["cache_read", "cache_write", "input", "output"];  // fixed order = fixed colour slot
 const num = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
-const usd = n => n >= 100 ? "$" + Math.round(n) : n >= 1 ? "$" + n.toFixed(2) : "$" + n.toFixed(3);
-const sumTk = tk => TK.reduce((a, k) => a + (tk[k] || 0), 0);
+const sumTk = tk => [...TK, "reasoning"].reduce((a, k) => a + (tk[k] || 0), 0);  // the total counts reasoning too; the bars stay at 4 series
 const phaseLabel = k => has(`phase.${k}.title`) ? `${k} · ${t(`phase.${k}.title`)}` : k;
 
 function Kpis({ usage, jobs, matrix }) {

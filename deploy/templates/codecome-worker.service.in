@@ -18,6 +18,8 @@ Environment=CODECOME_DATA=@DATA@
 Environment=CODECOME_ARCHIVES=@ARCHIVES@
 Environment=CODECOME_PROFILES=@PREFIX@/config/profiles.json
 Environment=CODECOME_PRICES=@PREFIX@/config/prices.json
+# opencode merges this with CodeCome's own opencode.json: the mock provider and the ones made in Settings.
+Environment=OPENCODE_CONFIG=@PREFIX@/config/opencode.json
 # API keys: a 0600 file owned by the worker's user, unreadable by the web.
 EnvironmentFile=-@WORKER_HOME@/worker.env
 ExecStart=@PREFIX@/.venv/bin/python @PREFIX@/worker.py

@@ -172,7 +172,8 @@ sudo tools/test-install-container.sh             # install.sh for real in a thro
 ```
 
 `tools/mock_llm.py` is an OpenAI-compatible fake model server for running phases without a GPU or
-spending (used by the `mock` profile). Guard tests keep the licensing complete
+spending (used by the `mock` profile). Its scripts validate and exploit only the first finding,
+CC-0001: launch Phases 4 and 5 on that one (the other two findings stay pending). Guard tests keep the licensing complete
 (`tests/test_licensing.py`) and private data out of the code (`tests/test_public_clean.py`).
 User-facing text lives only in `app/locales/*.json` (same keys in every language).
 

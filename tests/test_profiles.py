@@ -13,6 +13,7 @@ from app.auth import Auth, hash_password
 from app.itemdb import ItemDB
 from app.jobs import JobDB
 from app.profiles import Profiles, ProfileError
+from app.providers import Providers
 from app.runner import Runner
 from tests.test_api import FIX, PW
 
@@ -23,10 +24,10 @@ GOOD = {"default": "mock", "profiles": {
 }}
 
 
-def mk(tmp_path, data):
+def mk(tmp_path, data, providers=None):
     p = tmp_path / "profiles.json"
     p.write_text(json.dumps(data) if not isinstance(data, str) else data)
-    return Profiles(p)
+    return Profiles(p, providers=providers)
 
 
 def test_missing_file_gives_a_single_default_profile(tmp_path):
@@ -47,9 +48,8 @@ def test_resolve_default_named_unknown_and_disabled(tmp_path):
 
 def test_public_view_never_contains_variables(tmp_path):
     pub = mk(tmp_path, GOOD).public()
-    nodef = {k: None for k in "123456"}
-    assert pub == {"default": "mock", "models": [], "profiles": [
-        {"name": "mock", "enabled": True, "models": nodef}, {"name": "local", "enabled": False, "models": nodef}]}
+    assert pub == {"default": "mock", "profiles": [
+        {"name": "mock", "enabled": True, "phase_models": {}}, {"name": "local", "enabled": False, "phase_models": {}}]}
     assert "test/mockmodel" not in json.dumps(pub)
 
 
@@ -63,7 +63,6 @@ def test_public_view_never_contains_variables(tmp_path):
     {"default": "a", "profiles": {"a": {"env": {"CODECOME_MODEL": 5}}}},
     {"default": "a", "profiles": {"a": {"env": ["CODECOME_X"]}}},
     {"default": "b", "profiles": {"a": {"env": {}}}},
-    {"default": "A", "profiles": {"A": {"env": {}}}},
     {"default": "../x", "profiles": {"../x": {"env": {}}}},
     {"default": "a", "profiles": {}},
     {"default": "a"},
@@ -73,6 +72,13 @@ def test_dangerous_or_malformed_files_are_rejected(tmp_path, bad):
     with pytest.raises(ProfileError) as e:
         mk(tmp_path, bad).public()
     assert e.value.code == "profiles_invalid"
+
+
+def test_a_capitalized_name_is_valid(tmp_path):
+    # User, 2026-11-30: "no reason a name can't start with a capital letter" - it's a display
+    # name/storage key, not a slug someone has to type by a strict convention.
+    pub = mk(tmp_path, {"default": "A", "profiles": {"A": {"env": {}}}}).public()
+    assert pub["default"] == "A"
 
 
 def test_broken_json_is_rejected(tmp_path):
@@ -152,7 +158,9 @@ def c(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
-    monkeypatch.setattr(main, "profiles", mk(tmp_path, GOOD))
+    pv = Providers(tmp_path / "providers.json")
+    monkeypatch.setattr(main, "providers", pv)
+    monkeypatch.setattr(main, "profiles", mk(tmp_path, GOOD, providers=pv))
     cl = TestClient(main.app)
     assert cl.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
     return cl
@@ -188,7 +196,7 @@ def test_api_reports_invalid_profiles_file(c, tmp_path):
     assert c.post("/api/jobs", json={"action": "phase-1"}).json()["detail"]["code"] == "profiles_invalid"
 
 
-# ---------- per-phase overrides ----------
+# ---------- per-phase env overrides (unrelated to the model pick) ----------
 PHASED = {"default": "api", "profiles": {"api": {"enabled": True,
     "env": {"CODECOME_MODEL": "anthropic/cheap", "CODECOME_BUSY_STALL_TIMEOUT": "600"},
     "phase_env": {"5": {"CODECOME_MODEL": "anthropic/strong"}}}}}
@@ -223,49 +231,174 @@ def test_runner_applies_the_phase_override(tmp_path):
     assert "anthropic/cheap" in log and "anthropic/strong" not in log
 
 
-# ---------- model catalog: the browser picks a catalog NAME per phase ----------
-CAT = {"default": "api", "profiles": {"api": {"enabled": True,
-    "env": {"CODECOME_MODEL": "anthropic/cheap", "CODECOME_BUSY_STALL_TIMEOUT": "600"},
-    "phase_env": {"5": {"CODECOME_MODEL": "anthropic/strong"}}}},
-    "models": {"cheap": {"label": "Cheap", "env": {"CODECOME_MODEL": "anthropic/cheap"}},
-               "strong": {"label": "Strong", "env": {"CODECOME_MODEL": "anthropic/strong"}},
-               "lynx": {"label": "Lynx (local)", "phases": ["4", "5"], "env": {"CODECOME_MODEL": "local/lynx"}},
-               "off": {"label": "Off", "enabled": False, "env": {"CODECOME_MODEL": "x/y"}}}}
+# ---------- per-phase MODEL PICK: "<provider_id>/<model>" combos from app/providers.py ----------
+def mkpv(tmp_path):
+    pv = Providers(tmp_path / "providers.json")
+    pv.write_provider("cloud", kind="anthropic", label="Cloud", base_url=None)
+    pv.set_model("cloud", "cheap")
+    pv.set_model("cloud", "strong")
+    pv.set_model("cloud", "off", enabled=False)
+    return pv
 
 
-def test_public_catalog_and_defaults_without_model_ids(tmp_path):
-    pub = mk(tmp_path, CAT).public()
-    assert [m["name"] for m in pub["models"]] == ["cheap", "strong", "lynx"]  # disabled ones hidden
-    assert pub["models"][2]["phases"] == ["4", "5"]
-    assert pub["profiles"][0]["models"] == {"1": "cheap", "2": "cheap", "3": "cheap", "4": "cheap", "5": "strong", "6": "cheap"}
-    assert "anthropic/" not in json.dumps(pub) and "local/lynx" not in json.dumps(pub)
+def test_phase_model_pick_resolves_to_the_real_codecome_model(tmp_path):
+    pv = mkpv(tmp_path)
+    pr = mk(tmp_path, {"default": "api", "profiles": {"api": {"enabled": True, "env": {}, "phase_env": {}}}}, providers=pv)
+    pr.set_phase_model("api", "1", "cloud/cheap")
+    pr.set_phase_model("api", "5", "cloud/strong")
+    assert pr.env("api", "phase-1")["CODECOME_MODEL"] == "anthropic/cheap"
+    assert pr.env("api", "phase-5")["CODECOME_MODEL"] == "anthropic/strong"
+    assert "CODECOME_MODEL" not in pr.env("api", "phase-2")  # no pick for this phase, no override
+    assert pr.public()["profiles"][0]["phase_models"] == {"1": "cloud/cheap", "5": "cloud/strong"}
+    pr.set_phase_model("api", "1", None)  # clears it
+    assert "1" not in pr.public()["profiles"][0]["phase_models"]
 
 
-def test_model_choice_overrides_profile_and_is_checked(tmp_path):
-    pr = mk(tmp_path, CAT)
-    assert pr.env("api", "phase-2", "strong")["CODECOME_MODEL"] == "anthropic/strong"
-    assert pr.env("api", "phase-4", "lynx")["CODECOME_MODEL"] == "local/lynx"
-    assert pr.env("api", "phase-4", "lynx")["CODECOME_BUSY_STALL_TIMEOUT"] == "600"
-    for model, action, code in (("lynx", "phase-2", "model_not_allowed"), ("off", "phase-1", "model_not_found"),
-                                ("nope", "phase-1", "model_not_found")):
-        with pytest.raises(ProfileError) as e:
-            pr.check_model(model, action)
-        assert e.value.code == code
+def test_job_model_override_wins_over_the_profiles_own_pick(tmp_path):
+    pv = mkpv(tmp_path)
+    pr = mk(tmp_path, {"default": "api", "profiles": {"api": {"enabled": True, "env": {}, "phase_env": {}}}}, providers=pv)
+    pr.set_phase_model("api", "2", "cloud/cheap")
+    assert pr.env("api", "phase-2", "cloud/strong")["CODECOME_MODEL"] == "anthropic/strong"
 
 
-@pytest.mark.parametrize("models", [{"Bad Name": {"env": {"CODECOME_MODEL": "a/b"}}},
-                                    {"m": {"env": {}}}, {"m": {"env": {"PATH": "x", "CODECOME_MODEL": "a"}}},
-                                    {"m": {"phases": ["9"], "env": {"CODECOME_MODEL": "a"}}}, ["m"]])
-def test_bad_catalogs_are_rejected(tmp_path, models):
-    data = json.loads(json.dumps(CAT)); data["models"] = models
+def test_phase_model_pick_is_checked_against_enabled_models(tmp_path):
+    pv = mkpv(tmp_path)
+    pr = mk(tmp_path, {"default": "api", "profiles": {"api": {"enabled": True, "env": {}, "phase_env": {}}}}, providers=pv)
+    with pytest.raises(ProfileError) as e:
+        pr.set_phase_model("api", "1", "cloud/off")  # disabled
+    assert e.value.code == "model_not_found"
     with pytest.raises(ProfileError):
-        mk(tmp_path, data).public()
+        pr.set_phase_model("api", "1", "cloud/nope")
+    with pytest.raises(ProfileError):
+        pr.set_phase_model("api", "9", "cloud/cheap")  # not a real phase
+    with pytest.raises(ProfileError):
+        pr.env("api", "phase-2", "cloud/off")
 
 
-def test_api_stores_the_model_and_rejects_bad_ones(c, tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "profiles", mk(tmp_path, {**CAT, "default": "api"}))
-    ok = c.post("/api/jobs", json={"action": "phase-1", "model": "strong"})
+def test_api_sets_and_clears_a_phase_model(c):
+    r = c.put("/api/settings/providers/cloud", json={"kind": "anthropic", "label": "Cloud", "base_url": None})
+    assert r.status_code == 201
+    c.put("/api/settings/providers/cloud/models", json={"name": "cheap"})
+    r = c.put("/api/settings/profiles/mock/phases/1", json={"model": "cloud/cheap"})
+    assert r.status_code == 201
+    prof = next(p for p in r.json()["profiles"] if p["name"] == "mock")
+    assert prof["phase_models"]["1"] == "cloud/cheap"
+    r = c.put("/api/settings/profiles/mock/phases/1", json={"model": None})
+    prof = next(p for p in r.json()["profiles"] if p["name"] == "mock")
+    assert "1" not in prof["phase_models"]
+    bad = c.put("/api/settings/profiles/mock/phases/1", json={"model": "cloud/nope"})
+    assert bad.status_code == 400 and bad.json()["detail"]["code"] == "model_not_found"
+
+
+def test_api_stores_the_model_and_rejects_bad_ones(c):
+    c.put("/api/settings/providers/cloud", json={"kind": "anthropic", "label": "Cloud", "base_url": None})
+    c.put("/api/settings/providers/cloud/models", json={"name": "strong"})
+    ok = c.post("/api/jobs", json={"action": "phase-1", "model": "cloud/strong"})
     assert ok.status_code == 201
-    assert main.jobs.get(ok.json()["id"])["model"] == "strong"
-    assert c.post("/api/jobs", json={"action": "phase-2", "model": "lynx"}).json()["detail"]["code"] == "model_not_allowed"
-    assert c.post("/api/jobs", json={"action": "phase-2", "model": "anthropic/strong"}).status_code in (400, 422)
+    assert main.jobs.get(ok.json()["id"])["model"] == "cloud/strong"
+    assert c.post("/api/jobs", json={"action": "phase-2", "model": "cloud/nope"}).json()["detail"]["code"] == "model_not_found"
+
+
+# ---------- profile CRUD (2026-11-30: "Provider/Profile/Mock design") ----------
+
+def test_write_profile_creates_and_edits(tmp_path):
+    pr = mk(tmp_path, GOOD)
+    pr.write_profile("newone")
+    d = pr.base()
+    assert d["profiles"]["newone"] == {"enabled": True, "env": {}, "phase_env": {}, "phase_models": {}}
+    pr.write_profile("newone", enabled=False)
+    assert pr.base()["profiles"]["newone"]["enabled"] is False
+
+
+def test_write_profile_preserves_existing_env_when_editing(tmp_path):
+    pr = mk(tmp_path, GOOD)
+    pr.write_profile("mock", enabled=False)
+    assert pr.base()["profiles"]["mock"]["env"]["CODECOME_MODEL"] == "test/mockmodel"  # untouched
+    pr.write_profile("mock", enabled=True)
+
+
+@pytest.mark.parametrize("bad", ["Bad Name!", "-startswithdash", "trailing ", "trailing.", "a/b", ""])
+def test_write_profile_rejects_bad_name(tmp_path, bad):
+    # Case is NOT one of these anymore (user, 2026-11-30: "no reason a name can't start with a
+    # capital letter") - the generic "profiles_invalid" message for an actually bad name used to
+    # read like server-side file corruption rather than "fix your input"; now its own code.
+    pr = mk(tmp_path, GOOD)
+    with pytest.raises(ProfileError) as e:
+        pr.write_profile(bad)
+    assert e.value.code == "profile_name_invalid"
+
+
+@pytest.mark.parametrize("ok", ["Capitalized", "with spaces", "Déjà Vu", "123starts-with-digit"])
+def test_write_profile_accepts_free_form_names(tmp_path, ok):
+    pr = mk(tmp_path, GOOD)
+    pr.write_profile(ok)
+    assert ok in pr.base()["profiles"]
+
+
+def test_rename_profile_rejects_bad_name(tmp_path):
+    pr = mk(tmp_path, GOOD)
+    with pytest.raises(ProfileError) as e:
+        pr.rename_profile("mock", "bad/name")
+    assert e.value.code == "profile_name_invalid"
+
+
+def test_rename_profile_accepts_a_capitalized_name(tmp_path):
+    pr = mk(tmp_path, GOOD)
+    pr.rename_profile("mock", "Mi Perfil")
+    assert "Mi Perfil" in pr.base()["profiles"]
+
+
+def test_delete_profile(tmp_path):
+    pr = mk(tmp_path, GOOD)  # default="mock", also has "local"
+    pr.write_profile("third")  # so "mock" deleting isn't also last_profile
+    pr.delete_profile("local")
+    assert "local" not in pr.base()["profiles"]
+    with pytest.raises(ProfileError) as e:
+        pr.delete_profile("mock")  # it is the default
+    assert e.value.params.get("reason") == "is_default"
+    with pytest.raises(ProfileError):
+        pr.delete_profile("ghost")
+
+
+def test_cannot_delete_the_last_profile(tmp_path):
+    pr = mk(tmp_path, {"default": "only", "profiles": {"only": {"enabled": True, "env": {"CODECOME_MODEL": "a/b"}}}})
+    with pytest.raises(ProfileError) as e:
+        pr.delete_profile("only")
+    assert e.value.params.get("reason") == "last_profile"
+
+
+def test_profile_crud_api_is_admin_only(c, monkeypatch):
+    monkeypatch.setattr(main, "ADMINS", {"someone-else"})
+    r = c.put("/api/settings/profiles/newone", json={})
+    assert r.status_code == 403
+    assert c.delete("/api/settings/profiles/local").status_code == 403
+    assert c.put("/api/settings/profiles/mock/phases/1", json={"model": None}).status_code == 403
+
+
+def test_profile_crud_api(c):
+    r = c.put("/api/settings/profiles/newone", json={})
+    assert r.status_code == 201
+    assert any(p["name"] == "newone" for p in r.json()["profiles"])
+    r = c.put("/api/settings/profiles/newone", json={"new_name": "renamed"})
+    assert any(p["name"] == "renamed" for p in r.json()["profiles"])
+    ok = c.delete("/api/settings/profiles/renamed")
+    assert ok.status_code == 200
+    assert not any(p["name"] == "renamed" for p in ok.json()["profiles"])
+
+
+def test_mock_model_is_the_id_opencodes_test_provider_defines(tmp_path):
+    # Seen for real 2026-11-30 on the first server: `Model not found: test/mock. Did you mean: mockmodel?`.
+    # The built-in mock used to be called "mock"; a stored pick of that must still launch.
+    import json
+    from app.profiles import Profiles
+    from app.providers import Providers
+    from app.settings import Settings
+    prov = Providers(tmp_path / "providers.json")
+    (tmp_path / "providers.json").write_text(json.dumps({"providers": {"mock": {
+        "kind": "mock", "label": "Mock", "opencode_provider_id": "test",
+        "models": {"mock": {"label": "Mock model", "enabled": True}}}}}))
+    (tmp_path / "profiles.json").write_text(json.dumps({"default": "mock", "profiles": {"mock": {
+        "enabled": True, "env": {}, "phase_env": {}, "phase_models": {"1": "mock/mock"}}}}))
+    pr = Profiles(tmp_path / "profiles.json", Settings(tmp_path / "settings.json"), providers=prov)
+    assert pr.env("mock", "phase-1")["CODECOME_MODEL"] == "test/mockmodel"
+    assert pr.env("mock", "phase-2", model="mock/mock")["CODECOME_MODEL"] == "test/mockmodel"

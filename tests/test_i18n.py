@@ -65,9 +65,11 @@ def test_every_error_code_raised_by_the_server_has_a_translation():
     codes |= set(re.findall(r'(?:InvalidJob|DuplicateJob)\("(\w+)"', PY["jobs.py"]))
     codes |= set(re.findall(r'\berr\("(\w+)"', PY["jobs.py"] + PY["runner.py"]))
     codes |= set(re.findall(r'ProfileError\("(\w+)"', PY["profiles.py"]))
+    codes |= set(re.findall(r'ProviderError\("(\w+)"', PY["providers.py"]))
     codes |= {"invalid_finding_id"}
     # v1.1 maintenance: worker handlers, one-shot secrets, uploads and every extractor refusal
     codes |= set(re.findall(r'MaintError\("(\w+)"', PY["maintenance.py"] + PY["archive.py"]))
+    codes |= set(re.findall(r'DiscoveryError\("(\w+)"', PY["discovery.py"]))
     codes |= set(re.findall(r'GpgError\("(\w+)"', PY["gpgbox.py"]))
     codes |= set(re.findall(r'SecretError\("(\w+)"', PY["oneshot.py"]))
     codes |= set(re.findall(r'UploadError\("(\w+)"', PY["uploads.py"]))

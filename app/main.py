@@ -9,6 +9,7 @@ the service unit (run.sh for development: loopback only).
 from __future__ import annotations
 
 import os
+import pwd
 from pathlib import Path
 
 import asyncio
@@ -16,6 +17,8 @@ import codecs
 import json
 import re
 import time
+import unicodedata
+from datetime import datetime
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -28,12 +31,13 @@ from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validat
 from .ledger import GROUPS, Ledger
 from .audit_view import build_audit, build_phase, project_name
 from .docs import DocError, Docs, md_tree, read_safe
-from . import archive_store, oneshot, uploads
+from . import __version__, apikeys, archive_store, oneshot, uploads
 from .archive import has_content
 from .project_cfg import ProjectNameError, clean_name as clean_project_name
 from .gates import BLOCKING, GateRunner, launch_reasons, src_has_code
 from .jobs import ACTIONS, FINAL, DuplicateJob, InvalidJob, JobDB, build_argv
 from .profiles import Profiles, ProfileError
+from .providers import Providers, ProviderError
 from .settings import Settings, SettingsError, validate as validate_settings
 
 BASE = Path(__file__).resolve().parent.parent
@@ -46,6 +50,7 @@ docs = Docs(CODECOME_ROOT)
 auth = Auth.from_env(DATA_DIR)
 jobs = JobDB(DATA_DIR / "jobs.db")
 SECRETS_DIR = DATA_DIR / "secrets"  # one-shot passwords for the worker (app/oneshot.py)
+SAMPLE_DIR = Path(__file__).resolve().parent.parent / "config" / "mock" / "sample-src"  # shipped with the code
 UPLOADS_DIR = DATA_DIR / "uploads"  # archives waiting for the worker to extract them into src/
 ARCHIVES_DIR = Path(os.environ.get("CODECOME_ARCHIVES", "/opt/codecome-archives"))  # written by the worker only
 UPLOAD_MAX = int(os.environ.get("CODECOME_UPLOAD_MAX_MB", "500")) * 1024 * 1024
@@ -53,7 +58,9 @@ gates = GateRunner(CODECOME_ROOT)
 ledger = Ledger(DATA_DIR / "ledger.db", readonly=True)  # only the worker writes it
 LANGS = ("en", "es", "de", "fr", "ca", "gl", "eu")  # closed list: a locale file name is never built from request text
 settings = Settings(DATA_DIR / "settings.json")
-profiles = Profiles(Path(os.environ.get("CODECOME_PROFILES", BASE / "config" / "profiles.json")), settings, LANGS)
+providers = Providers(Path(os.environ.get("CODECOME_PROVIDERS", BASE / "config" / "providers.json")))
+profiles = Profiles(Path(os.environ.get("CODECOME_PROFILES", BASE / "config" / "profiles.json")), settings, LANGS,
+                    providers=providers)
 # Who may change Settings. Unset = any signed-in user (single-team install).
 ADMINS = {u.strip() for u in os.environ.get("CODECOME_ADMINS", "").split(",") if u.strip()}
 LOG_DIR = DATA_DIR / "logs"
@@ -79,6 +86,29 @@ def locale(lang: str):
     if lang not in LANGS:  # closed list: a path is never built from request text
         raise api_error(404, "locale_not_found")
     return JSONResponse(json.loads((LOCALES / f"{lang}.json").read_text(encoding="utf-8")))
+
+
+def _fold(s: str) -> str:
+    """lowercase, accent-stripped: for comparing a typed challenge answer, not for display."""
+    s = unicodedata.normalize("NFKD", s.strip().lower())
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+def _today_day_names() -> set[str]:
+    """Emergency Stop's confirmation challenge (docs/TODO.md): today's day-of-week name, in any
+    UI language - the server re-checks it independently of the client, from the same locales/
+    files it already serves, so there is only one place the translations live."""
+    idx = datetime.now().isoweekday() % 7  # Mon=1..Sun=7 -> Sun=0..Sat=6, matching JS Date.getDay()
+    names = set()
+    for lang in LANGS:
+        try:
+            data = json.loads((LOCALES / f"{lang}.json").read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        name = data.get(f"day.{idx}")
+        if name:
+            names.add(_fold(name))
+    return names
 
 
 @app.middleware("http")
@@ -227,11 +257,73 @@ def get_settings(user: str = Depends(require_user)):
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     raw = settings.read_raw()
-    return {**view, "langs": list(LANGS), "default_lang": profiles.default_lang() or "en",
+    providers_raw = providers.admin_view()["providers"]
+    provider_key_names = {apikeys.provider_key_name(p["id"]): p["id"] for p in providers_raw if p["kind"] != "mock"}
+    provider_status = _api_key_status(provider_key_names) if provider_key_names else {}
+    providers_view = [{**p, "api_key": provider_status.get(apikeys.provider_key_name(p["id"]), {"set": False})}
+                      if p["kind"] != "mock" else p for p in providers_raw]
+    return {**view, "version": __version__, "providers": providers_view, "enabled_models": providers.enabled_models(),
+            "langs": list(LANGS), "default_lang": profiles.default_lang() or "en",
             "can_edit": _can_edit(user), "updated_by": raw.get("updated_by"), "updated_at": raw.get("updated_at"),
             "src_empty": not src_has_code(CODECOME_ROOT), "upload_max_mb": UPLOAD_MAX // (1024 * 1024),
             "project": project_name(CODECOME_ROOT), "archive_confirm": _archive_confirm(),
             "archive_min_password": ARCHIVE_MIN_PW}
+
+
+SYSTEMD_UNITS = ("codecome-web.service", "codecome-worker.service")  # install.sh never names them anything else
+
+
+def _read_manifest() -> dict:
+    """install.sh's own record (written once, read here and by upgrade/uninstall) - the only
+    place WORKER_USER, the shared group, the configured host/port etc. are written down; the web
+    process has no other way to know them. Best-effort: a dev checkout or a non-standard install
+    simply has no manifest, and the System panel shows "—" for whatever it is missing."""
+    try:
+        text = (BASE / ".install-manifest").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        out[k] = v
+    return out
+
+
+def _api_key_status(names) -> dict:
+    """The web never reads a key back - only the masked summary from the last `set`/`delete`
+    maintenance job that actually succeeded for each of the given (never request-controlled) key
+    names - either the System card's fixed `apikeys.ALLOWED_KEYS`, or a profile's own derived one."""
+    names = set(names)
+    rows = sorted(jobs.list_jobs(None, action="set_api_key") + jobs.list_jobs(None, action="delete_api_key"),
+                 key=lambda j: j["id"])
+    out: dict = {}
+    for j in rows:
+        r = j.get("result")
+        if j["status"] != "done" or not r or r.get("name") not in names:
+            continue
+        out[r["name"]] = {"set": True, "masked": r.get("masked"), "set_at": r.get("set_at")} \
+            if j["action"] == "set_api_key" else {"set": False}
+    return {k: out.get(k, {"set": False}) for k in names}
+
+
+@protected.get("/system")
+def get_system(user: str = Depends(require_user)):
+    """Read-only "install-time" facts (docs/TODO.md 'Admin view'): changing any of these needs
+    root and a service restart, so the web only ever shows them, never edits them."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    m = _read_manifest()
+    try:
+        web_user = pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        web_user = None
+    return {"codecome_root": str(CODECOME_ROOT), "data_dir": str(DATA_DIR), "archives_dir": str(ARCHIVES_DIR),
+            "prefix": m.get("PREFIX") or str(BASE), "web_user": web_user, "worker_user": m.get("WORKER_USER"),
+            "group": m.get("GROUP"), "host": m.get("HOST"), "port": m.get("PORT"), "tls_dir": m.get("TLS_DIR"),
+            "version": m.get("VERSION"), "installed_at": m.get("INSTALLED_AT"), "units": list(SYSTEMD_UNITS),
+            "api_keys": _api_key_status(apikeys.ALLOWED_KEYS)}
 
 
 def same_origin(request: Request) -> None:
@@ -239,6 +331,43 @@ def same_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     if origin and urlparse(origin).netloc != request.headers.get("host"):
         raise api_error(403, "origin_not_allowed")
+
+
+class ApiKeyBody(BaseModel):
+    name: str = Field(max_length=64)
+    value: str = Field(max_length=apikeys.MAX_VALUE)
+
+
+@protected.post("/system/api-key", dependencies=[Depends(same_origin)], status_code=201)
+def set_api_key(body: ApiKeyBody, user: str = Depends(require_user)):
+    """The value travels as a one-shot secret, same as an archive password: never in the job row,
+    never logged, read exactly once by the worker (app/apikeys.py)."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    if body.name not in apikeys.ALLOWED_KEYS:
+        raise api_error(400, "api_key_name_invalid")
+    if _CTRL.search(body.value):
+        raise api_error(400, "api_key_invalid")
+    name = oneshot.put(SECRETS_DIR, body.value.encode("utf-8"))
+    try:
+        job_id = jobs.enqueue_maintenance("set_api_key", user, secret=name, params={"name": body.name})
+    except (DuplicateJob, InvalidJob) as e:
+        oneshot.discard(SECRETS_DIR, name)
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return {"id": job_id}
+
+
+@protected.delete("/system/api-key/{key_name}", dependencies=[Depends(same_origin)], status_code=201)
+def delete_api_key(key_name: str, user: str = Depends(require_user)):
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    if key_name not in apikeys.ALLOWED_KEYS:
+        raise api_error(400, "api_key_name_invalid")
+    try:
+        job_id = jobs.enqueue_maintenance("delete_api_key", user, params={"name": key_name})
+    except (DuplicateJob, InvalidJob) as e:
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return {"id": job_id}
 
 
 def _upload_allowed(user: str) -> None:
@@ -263,6 +392,19 @@ async def put_upload(request: Request, user: str = Depends(require_user)):
     except uploads.UploadError as e:
         raise api_error(e.status, e.code, **e.params)
     uploads.clear(UPLOADS_DIR, keep=upload_id)  # only one pending upload at a time
+    return {"id": upload_id, "size": size}
+
+
+@protected.post("/upload/sample", dependencies=[Depends(same_origin)], status_code=201)
+def upload_sample(user: str = Depends(require_user)):
+    """The bundled sample project as a pending upload, so a first try needs no archive of your own.
+    Extracted by the worker through the normal /upload/{id}/extract step."""
+    _upload_allowed(user)
+    try:
+        upload_id, size = uploads.make_sample(SAMPLE_DIR, UPLOADS_DIR)
+    except uploads.UploadError as e:
+        raise api_error(e.status, e.code, **e.params)
+    uploads.clear(UPLOADS_DIR, keep=upload_id)
     return {"id": upload_id, "size": size}
 
 
@@ -332,7 +474,8 @@ def archive_audit(body: ArchiveBody, user: str = Depends(require_user)):
 def list_archives(user: str = Depends(require_user)):
     """The Archive screen: the unencrypted cards only (never the content)."""
     return {"archives": archive_store.list_archives(ARCHIVES_DIR), "can_download": _can_edit(user),
-            "can_rescue": _can_edit(user), "workspace_empty": not has_content(CODECOME_ROOT)}
+            "can_rescue": _can_edit(user), "can_delete": _can_edit(user),
+            "workspace_empty": not has_content(CODECOME_ROOT)}
 
 
 @protected.get("/archives/{archive_id}/file")
@@ -398,11 +541,34 @@ def rescue_archive(archive_id: str, body: RescueBody, user: str = Depends(requir
     return {"id": job_id}
 
 
+class DeleteArchiveBody(BaseModel):
+    confirm: str = Field(max_length=200)
+
+
+@protected.delete("/archives/{archive_id}", dependencies=[Depends(same_origin)], status_code=201)
+def delete_archive(archive_id: str, body: DeleteArchiveBody, user: str = Depends(require_user)):
+    """Permanently remove an archive from the store (the worker deletes the two files). Never
+    touches the workspace or the jobs/ledger history, which stay as a record."""
+    if not _can_edit(user):
+        raise api_error(403, "archive_forbidden")
+    try:
+        archive_store.encrypted_file(ARCHIVES_DIR, archive_id)
+    except archive_store.StoreError as e:
+        raise api_error(e.status, e.code)
+    if body.confirm.strip() != archive_id:
+        raise api_error(400, "archive_confirm_mismatch")
+    try:
+        job_id = jobs.enqueue_maintenance("delete_archive", user, target=archive_id)
+    except (DuplicateJob, InvalidJob) as e:
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return {"id": job_id}
+
+
 class JobBody(BaseModel):
     action: str = Field(max_length=16)
     finding: str | None = Field(default=None, max_length=16)
     profile: str | None = Field(default=None, max_length=24)
-    model: str | None = Field(default=None, max_length=24)  # a catalog name, never a raw model id
+    model: str | None = Field(default=None, max_length=105)  # a "provider_id/model" combo, never a raw CODECOME_MODEL
 
 
 @protected.post("/jobs", dependencies=[Depends(same_origin)], status_code=201)
@@ -454,14 +620,163 @@ def put_settings(body: dict, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     try:
-        base = profiles.base()
-        clean = validate_settings(body, catalog=set(base["models"]), profiles=set(base["profiles"]), langs=LANGS)
+        clean = validate_settings(body, profiles=set(profiles.base()["profiles"]), langs=LANGS)
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     except SettingsError as e:
         raise api_error(400, e.code, **e.params)
     settings.write(clean, user)
     return get_settings(user)
+
+
+class ProfileBody(BaseModel):
+    enabled: bool = True
+    new_name: str | None = Field(default=None, max_length=24)
+
+
+@protected.put("/settings/profiles/{name}", dependencies=[Depends(same_origin)], status_code=201)
+def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user)):
+    """Add a profile (if `name` is new) or edit its enabled flag/name (docs/TODO.md
+    'Provider/Profile/Mock design'). Its per-phase model picks are set separately, below - a new
+    profile starts with none, same as a freshly hand-written one would."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        if body.new_name and body.new_name != name:
+            profiles.rename_profile(name, body.new_name, user)
+            name = body.new_name
+        profiles.write_profile(name, enabled=body.enabled)
+    except ProfileError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+class PhaseModelBody(BaseModel):
+    # the combo travels in the body, not the path, same reasoning as ProviderModelBody above.
+    model: str | None = Field(default=None, max_length=105)
+
+
+@protected.put("/settings/profiles/{name}/phases/{phase}", dependencies=[Depends(same_origin)], status_code=201)
+def put_phase_model(name: str, phase: str, body: PhaseModelBody, user: str = Depends(require_user)):
+    """Assign (or clear, `model: null`) the "<provider_id>/<model>" phase `phase` launches with
+    under profile `name` - the "Assigned model per phase" grid (docs/TODO.md)."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        profiles.set_phase_model(name, phase, body.model)
+    except ProfileError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+@protected.delete("/settings/profiles/{name}", dependencies=[Depends(same_origin)])
+def delete_profile(name: str, user: str = Depends(require_user)):
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        profiles.delete_profile(name)
+    except ProfileError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+class ProviderBody(BaseModel):
+    kind: str = Field(max_length=16)
+    label: str = Field(max_length=60)
+    base_url: str | None = Field(default=None, max_length=256)
+    api_key: str | None = Field(default=None, max_length=apikeys.MAX_VALUE)  # write-only, see below
+    color: str | None = Field(default=None, max_length=16)  # closed palette, Providers.COLORS
+
+
+@protected.put("/settings/providers/{provider_id}", dependencies=[Depends(same_origin)], status_code=201)
+def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(require_user)):
+    """Add a Provider (if `provider_id` is new) or edit its kind/label/base_url (docs/TODO.md
+    'Provider/Profile/Mock design') - its models are managed separately, below. `api_key` is
+    write-only exactly like a profile's used to be: it travels as a one-shot secret to the worker,
+    which is the only thing that ever writes the actual value; this endpoint only learns and
+    passes along WHETHER one was given."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    if body.api_key is not None and _CTRL.search(body.api_key):
+        raise api_error(400, "api_key_invalid")
+    try:
+        providers.write_provider(provider_id, kind=body.kind, label=body.label, base_url=body.base_url,
+                                 has_api_key=bool(body.api_key), color=body.color)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
+    if body.api_key:
+        env_name = apikeys.provider_key_name(provider_id)
+        secret = oneshot.put(SECRETS_DIR, body.api_key.encode("utf-8"))
+        try:
+            jobs.enqueue_maintenance("set_api_key", user, secret=secret, params={"name": env_name})
+        except (DuplicateJob, InvalidJob) as e:
+            oneshot.discard(SECRETS_DIR, secret)
+            raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return get_settings(user)
+
+
+@protected.delete("/settings/providers/{provider_id}", dependencies=[Depends(same_origin)])
+def delete_provider(provider_id: str, user: str = Depends(require_user)):
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        providers.delete_provider(provider_id)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+class ProviderModelBody(BaseModel):
+    # the model name travels in the body, not the path: real model ids routinely contain "/" or
+    # ":" (e.g. "llama3.1:8b", "anthropic/claude-..."), which a path segment can't carry safely.
+    name: str = Field(max_length=80)
+    label: str | None = Field(default=None, max_length=60)
+    enabled: bool = True
+
+
+@protected.put("/settings/providers/{provider_id}/models", dependencies=[Depends(same_origin)], status_code=201)
+def put_provider_model(provider_id: str, body: ProviderModelBody, user: str = Depends(require_user)):
+    """Add or edit one model under a Provider (admin only, manual entry for now - auto discovery
+    via each provider's own `GET /v1/models`-style endpoint is a later step, docs/TODO.md)."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+class ProviderModelNameBody(BaseModel):
+    name: str = Field(max_length=80)
+
+
+@protected.delete("/settings/providers/{provider_id}/models", dependencies=[Depends(same_origin)])
+def delete_provider_model(provider_id: str, body: ProviderModelNameBody, user: str = Depends(require_user)):
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        providers.remove_model(provider_id, body.name)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
+    return get_settings(user)
+
+
+@protected.post("/settings/providers/{provider_id}/discover", dependencies=[Depends(same_origin)], status_code=201)
+def discover_provider_models(provider_id: str, user: str = Depends(require_user)):
+    """Queues a worker-side listing of this provider's own models (docs/TODO.md "Model
+    auto-discovery") - the web process never makes the outbound call itself. The job's `result`
+    (followed like any other maintenance job) is just candidate ids for the admin to review; none
+    of them are added to the provider's own model list until `set_model` is called for each pick."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    if not any(p["id"] == provider_id for p in providers.admin_view()["providers"]):
+        raise api_error(400, "provider_not_found", name=provider_id)
+    try:
+        job_id = jobs.enqueue_maintenance("discover_models", user, params={"provider_id": provider_id})
+    except (DuplicateJob, InvalidJob) as e:
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return {"id": job_id}
 
 
 class AssumeBody(BaseModel):
@@ -533,7 +848,7 @@ def list_jobs(action: str | None = Query(None, max_length=20), finding: str | No
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     return {"actions": list(ACTIONS), "worker": jobs.worker_state(), "jobs": jobs.list_jobs(limit, action=action, finding=finding, status=status),
-            "profiles": prof["profiles"], "default_profile": prof["default"], "models": prof["models"]}
+            "profiles": prof["profiles"], "default_profile": prof["default"], "models": providers.enabled_models()}
 
 
 @protected.get("/audit")
@@ -543,7 +858,7 @@ def get_audit():
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     return build_audit(root=CODECOME_ROOT, jobs=jobs.list_jobs(None), itemdb=db, gates=gates, marks=jobs.marks(),
-                       worker=jobs.worker_state(), profiles=prof)
+                       worker=jobs.worker_state(), profiles={**prof, "models": providers.enabled_models()})
 
 
 @protected.get("/phases/{key}")
@@ -576,15 +891,35 @@ def get_job(job_id: int):
     live = job.get("live")
     # Age of the last pulse measured on the server (the browser's clock may differ).
     job["live_age"] = round(time.time() - live["t"], 1) if live and job["status"] == "running" else None
+    if job["status"] in FINAL:
+        # The Journey's phase-end notice (docs/TODO.md) wants the real, priced cost of THIS job -
+        # not the agent's own self-reported figure - and only once it is actually finished: never
+        # queried on the hot /api/audit poll, only here, on demand.
+        if job.get("started_at") and job.get("finished_at"):  # same definition as the Journey's last run
+            job["elapsed"] = round(job["finished_at"] - job["started_at"], 1)
+        u = ledger.usage(job_ids=[job_id])["total"]
+        job["cost"] = round(u["cost"], 4)
+        job["cost_uncached"] = round(u["cost_uncached"], 4)
     return {"worker": jobs.worker_state(), "job": job}
 
 
+class CancelBody(BaseModel):
+    challenge: str = Field(max_length=64)
+
+
 @protected.post("/jobs/{job_id}/cancel", dependencies=[Depends(same_origin)])
-def cancel_job(job_id: int, user: str = Depends(require_user)):
-    # CC-0006 (b)/(c), decided 2026-11-29: cancelling ANY job (including another user's) is an
-    # admin decision, same shape as model/profile/assume.
-    if not _can_edit(user):
+def cancel_job(job_id: int, body: CancelBody, user: str = Depends(require_user)):
+    # CC-0006 (b)/(c), decided 2026-11-29, REVISED 2026-11-30 for Emergency Stop: the user who
+    # launched a job may stop their own run; stopping someone else's job stays an admin decision.
+    job = jobs.get(job_id)
+    if not job:
+        raise api_error(404, "job_not_found")
+    if not _can_edit(user) and job["requested_by"] != user:
         raise api_error(403, "cancel_forbidden")
+    # Emergency Stop's own confirmation gate (docs/TODO.md): re-checked here so a bare API call
+    # can't skip the UI's countdown-and-challenge step, not as an authorization boundary.
+    if _fold(body.challenge) not in _today_day_names():
+        raise api_error(422, "challenge_wrong")
     name = jobs.secret_name(job_id)  # read before: a queued maintenance job never gets to take it
     if not jobs.request_cancel(job_id):
         raise api_error(409, "job_not_active")

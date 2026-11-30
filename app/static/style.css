@@ -74,26 +74,56 @@
   .progress { display:grid; grid-template-columns:repeat(6,1fr); gap:4px; margin:0 0 18px; }
   .progress .seg { height:28px; border-radius:6px; background:var(--card); border:1px solid var(--line); position:relative;
     display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--mut); overflow:hidden; }
-  .progress .seg.s-done { background:var(--ok); border-color:var(--ok); color:#fff; }
-  .progress .seg.s-running, .progress .seg.s-queued { background:var(--info); border-color:var(--info); color:#fff; animation:pulse 1.6s ease-in-out infinite; }
-  .progress .seg.s-failed { background:var(--bad); border-color:var(--bad); color:#fff; }
   .progress .ticks { display:inline-flex; gap:3px; margin-left:10px; vertical-align:1px; }
-  .progress .ticks i { font-style:normal; font-size:11px; line-height:16px; width:16px; text-align:center; border-radius:4px;
+  .progress .ticks i { font-style:normal; font-size:11px; line-height:16px; min-width:16px; padding:0 2px; text-align:center; border-radius:4px;
     border:1px solid currentColor; opacity:.55; cursor:help; }
   .progress .ticks i.s-done { background:#fff; color:var(--ok); border-color:#fff; opacity:1; font-weight:700; }
   .progress .ticks i.s-running { opacity:1; font-weight:700; }
   @keyframes pulse { 50% { opacity:.65; } }
-  @media (prefers-reduced-motion: reduce) { .progress .seg { animation:none !important; } }
+  /* Journey status (agreed 2026-11-28): one set of "jv-<state>" classes colours and animates
+     BOTH the progress-bar segment and the Card timeline dot, so they can never disagree. "ready" =
+     not started, but next in line to launch (see journeyState() in Journey.js); running/queued/
+     done are all green, blinking vs solid being the only difference, as decided by the user. */
+  .jv-ready, .jv-running, .jv-queued { animation:pulse 1.6s ease-in-out infinite; }
+  .jv-ready { background:var(--warn); border-color:var(--warn); }
+  .jv-running, .jv-queued { background:var(--info); border-color:var(--info); }
+  .jv-done { background:var(--ok); border-color:var(--ok); }
+  .jv-failed { background:var(--bad); border-color:var(--bad); }
+  .jv-partial { background:repeating-linear-gradient(135deg,var(--ok) 0 8px,color-mix(in srgb,var(--ok) 70%,transparent) 8px 16px);
+    border-color:var(--ok); }
+  .jv-none { background:var(--bg); border-color:var(--line); }
+  .progress .seg.jv-ready, .progress .seg.jv-running, .progress .seg.jv-queued, .progress .seg.jv-done,
+  .progress .seg.jv-failed, .progress .seg.jv-partial { color:#fff; }
+  /* The segment's own background rule (.progress .seg) is more specific than the bare .jv-* ones
+     above, so without these the white text sat on the pale card colour (seen for real 2026-11-30:
+     a running phase was unreadable). Only "done" had its own rule further down. */
+  .progress .seg.jv-ready { background:var(--warn); border-color:var(--warn); }
+  .progress .seg.jv-running, .progress .seg.jv-queued { background:var(--info); border-color:var(--info); }
+  .progress .seg.jv-failed { background:var(--bad); border-color:var(--bad); }
+  .progress .seg.jv-partial { background:repeating-linear-gradient(135deg,var(--ok) 0 8px,color-mix(in srgb,var(--ok) 70%,transparent) 8px 16px);
+    border-color:var(--ok); }
+  /* the dark theme's status colours are light: dark text keeps the segment readable */
+  :root[data-theme="dark"] .progress .seg.jv-ready, :root[data-theme="dark"] .progress .seg.jv-running,
+  :root[data-theme="dark"] .progress .seg.jv-queued, :root[data-theme="dark"] .progress .seg.jv-failed,
+  :root[data-theme="dark"] .progress .seg.jv-partial { color:#0f1218; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .progress .seg.jv-ready, :root:not([data-theme="light"]) .progress .seg.jv-running,
+    :root:not([data-theme="light"]) .progress .seg.jv-queued, :root:not([data-theme="light"]) .progress .seg.jv-failed,
+    :root:not([data-theme="light"]) .progress .seg.jv-partial { color:#0f1218; }
+  }
+  .progress .seg svg.ico { width:12px; height:12px; margin-left:4px; stroke-width:3; }
+  @media (prefers-reduced-motion: reduce) {
+    .jv-ready, .jv-running, .jv-queued { animation:none; }
+    .jv-ready { box-shadow:0 0 0 3px color-mix(in srgb, var(--warn) 45%, transparent); }
+    .jv-running, .jv-queued { box-shadow:0 0 0 3px color-mix(in srgb, var(--info) 45%, transparent); }
+  }
   .ladder { position:relative; padding-left:22px; }
   .ladder::before { content:""; position:absolute; left:8px; top:6px; bottom:6px; width:2px; background:var(--line); }
   .card { position:relative; background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin:0 0 14px;
     box-shadow:0 1px 2px rgba(0,0,0,.05); }
-  .card::before { content:""; position:absolute; left:-19px; top:18px; width:12px; height:12px; border-radius:50%;
-    background:var(--bg); border:2px solid var(--line); }
-  .card.st-done::before { background:var(--ok); border-color:var(--ok); }
-  .card.st-running::before, .card.st-queued::before { background:var(--info); border-color:var(--info); }
-  .card.st-failed::before { background:var(--bad); border-color:var(--bad); }
-  .card.st-partial::before { background:linear-gradient(90deg,var(--ok) 50%,var(--card) 50%); border-color:var(--ok); }
+  .dot-state { position:absolute; left:-19px; top:18px; width:12px; height:12px; border-radius:50%;
+    border:2px solid var(--line); display:flex; align-items:center; justify-content:center; color:#fff; }
+  .dot-state svg.ico { width:8px; height:8px; stroke-width:3; }
   .card.st-running { border-color:var(--info); } .card.st-failed { border-color:var(--bad); }
   .card header { display:flex; align-items:center; gap:10px; margin:0 0 8px; }
   .card header h3 { margin:0; font-size:17px; }
@@ -202,9 +232,26 @@
     border-radius:8px; padding:6px 10px; margin:8px 0; font-size:13.5px; }
   .dotlive { width:9px; height:9px; border-radius:50%; background:var(--info); animation:pulse 1.2s ease-in-out infinite; }
   .liveout { flex-basis:100%; } pre.log.short { max-height:220px; font:12px/1.4 ui-monospace,monospace; margin-top:6px; }
-  .progress .seg.s-partial { background:repeating-linear-gradient(135deg,var(--ok) 0 8px,color-mix(in srgb,var(--ok) 70%,transparent) 8px 16px);
-    border-color:var(--ok); color:#fff; }
   @media (prefers-reduced-motion: reduce) { .dotlive { animation:none; } }
+  /* Emergency Stop */
+  .estop { margin:4px 0; flex-basis:100%; }
+  .estop.compact { margin:0; flex-basis:auto; display:inline-flex; align-items:center; }
+  .estop-hint { margin-top:2px; max-width:32em; }
+  .estop-row { display:inline-flex; align-items:center; gap:8px; }
+  .estop-challenge { display:flex; flex-direction:column; gap:6px; max-width:32em; }
+  .estop-label { display:flex; flex-direction:column; gap:3px; }
+  .estop-label input { font:14px/1.4 var(--sans); color:var(--fg); background:var(--card); border:1px solid var(--line);
+    border-radius:7px; padding:5px 8px; }
+  .estop-label input:focus { outline:2px solid var(--bad); border-color:transparent; }
+  /* Phase-end notice */
+  .notice { position:relative; display:flex; align-items:flex-start; justify-content:space-between; gap:10px;
+    border:1px solid var(--line); border-left-width:4px; border-radius:8px; padding:8px 12px; margin:8px 0 12px; font-size:13.5px; }
+  .notice.n-ok { border-left-color:var(--ok); background:color-mix(in srgb, var(--ok) 8%, var(--bg)); }
+  .notice.n-bad { border-left-color:var(--bad); background:color-mix(in srgb, var(--bad) 8%, var(--bg)); }
+  .notice-body b { display:block; margin-bottom:2px; }
+  .notice-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+  .notice-close { background:transparent; border:0; color:var(--mut); font-size:16px; line-height:1; cursor:pointer; padding:2px 4px; }
+  .notice-close:hover { color:var(--fg); }
   /* settings page */
   .settings h3 { margin:0 0 4px; font-size:16px; }
   table.settable { font-size:14px; } table.settable th.ph, table.settable td.ph { text-align:center; width:44px; }
@@ -212,8 +259,63 @@
   .tag { font-size:11.5px; border:1px solid var(--line); border-radius:6px; padding:0 6px; margin-left:6px; color:var(--mut); }
   .tag.local { border-color:var(--warn); color:var(--warn); }
   .defaults { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:8px 16px; margin-top:10px; }
+  .profileswitch { display:flex; align-items:center; gap:10px; margin-top:8px; }
+  .tag.ok { border-color:var(--ok); color:var(--ok); }
+  .apikeyrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); }
+  .apikeyrow input[type=password] { flex:1; min-width:180px; font:14px/1.4 var(--sans); color:var(--fg);
+    background:var(--card); border:1px solid var(--line); border-radius:7px; padding:5px 8px; }
+  .profilelist { display:flex; flex-direction:column; margin-top:10px; }
+  .profilerow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--line); }
+  .kindgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin:10px 0; }
+  .kindcard { display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left; cursor:pointer;
+    background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:inherit; color:var(--fg); }
+  .kindcard.on { border:2px solid var(--info); }
+  .kindcard svg.ico { color:var(--mut); }
+  .profileform { display:flex; flex-direction:column; gap:8px; max-width:34em; margin-top:10px; }
+  .profileform input[type=text] { font:14px/1.4 var(--sans); color:var(--fg); background:var(--card);
+    border:1px solid var(--line); border-radius:7px; padding:5px 8px; display:block; width:100%; margin-top:4px; box-sizing:border-box; }
   .defrow { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:14px; }
   .warnbox { border:1px solid var(--warn); color:var(--warn); border-radius:8px; padding:8px 12px; margin-top:10px; font-size:14px; }
+  /* Provider/Profile design (docs/TODO.md 2026-11-30): a provider card with its own model list,
+     and a profile block whose per-phase rows are tinted with the chosen provider's colour. */
+  .providerlist { display:flex; flex-direction:column; margin-top:10px; }
+  .providerblock { border-top:1px solid var(--line); padding:10px 0; }
+  .providermodels { margin-top:8px; }
+  .providerrow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .modellist { margin:10px 0 0 0; display:flex; flex-direction:column; gap:4px; }
+  .modelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13.5px; }
+  .modelrow.off { opacity:.55; }
+  .modelform { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:flex-end; }
+  .modelform input[type=text] { font:13.5px/1.4 var(--sans); color:var(--fg); background:var(--card);
+    border:1px solid var(--line); border-radius:7px; padding:4px 7px; }
+  .profileblock { border-top:1px solid var(--line); padding:12px 0; }
+  .profileblock .phdr { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .phasegrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; margin-top:10px; }
+  .phaserow { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:14px;
+    border-radius:8px; padding:6px 8px; background:var(--bg); }
+  .phaserow select { max-width:62%; }
+  .ptint-blue { background:color-mix(in srgb, var(--info) 16%, var(--bg)); }
+  .ptint-green { background:color-mix(in srgb, var(--ok) 16%, var(--bg)); }
+  .ptint-orange { background:color-mix(in srgb, var(--orange) 18%, var(--bg)); }
+  .ptint-red { background:color-mix(in srgb, var(--bad) 14%, var(--bg)); }
+  .ptint-navy { background:color-mix(in srgb, var(--navy) 14%, var(--bg)); }
+  .swatch { display:inline-block; width:13px; height:13px; border-radius:50%; vertical-align:middle;
+    border:1px solid var(--line-2); }
+  .swatch.blue { background:var(--info); } .swatch.green { background:var(--ok); }
+  .swatch.orange { background:var(--orange); } .swatch.red { background:var(--bad); }
+  .swatch.navy { background:var(--navy); }
+  .colorgrid { display:flex; gap:8px; margin:6px 0 10px; }
+  .colorswatch { width:28px; height:28px; border-radius:50%; border:2px solid transparent; cursor:pointer; padding:0; }
+  .colorswatch.on { border-color:var(--fg); }
+  label.check { display:flex; gap:8px; align-items:flex-start; }
+  .stepbox { display:flex; gap:14px; margin:16px 0; }
+  .stepnum { flex:none; width:28px; height:28px; border-radius:50%; background:var(--navy); color:#fff;
+    display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px; }
+  .stepbox h3 { margin:0 0 4px; font-size:15px; }
+  .stepbox p { margin:4px 0; }
+  .stepbox ul { margin:4px 0; padding-left:1.2em; }
+  .discoverbox { margin-top:8px; }
+  .discoverbox label.check { padding:3px 0; }
   .mpick.local { border-color:var(--warn); color:var(--warn); }
   .settings .toolbar { display:flex; align-items:center; gap:10px; margin:8px 0 20px; }
   /* exploit recording player (text terminal, no third-party code) */
@@ -269,6 +371,7 @@
   .hero .eyebrow { display:inline-block; font-family:var(--mono); font-size:11.5px; font-weight:600; letter-spacing:.1em; text-transform:uppercase;
     color:var(--t-orange); border:1px solid rgba(245,160,74,.35); border-radius:999px; padding:3px 10px; }
   .hero h1 { font-size:44px; line-height:1.04; letter-spacing:-.035em; font-weight:800; margin:12px 0 10px; color:#fff; overflow-wrap:anywhere; }
+  .hero h1.untitled { color:#bcc0c8; font-weight:600; }  /* no active project: never looks like a real title */
   .hero .lede { font-size:17px; color:#bcc0c8; margin:0 0 14px; } .hero .lede a { color:#fff; }
   .hero .meta { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; color:var(--t-dim); font-size:13px; }
   .hero .meta select, .hero .meta label { color:var(--t-fg); } .hero .meta select { background:var(--t-bg-2); border:1px solid var(--t-line); border-radius:8px; padding:3px 6px; }

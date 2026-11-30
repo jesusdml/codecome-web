@@ -13,6 +13,7 @@ import { PageHero } from "/static/js/components/PageHero.js";
 const TAGS = new Set(["p", "ul", "ol", "li", "blockquote", "table", "thead", "tbody", "tr", "th", "td",
   "strong", "em", "s", "code", "pre", "br", "hr", "a", "h1", "h2", "h3", "h4", "h5", "h6"]);
 const ID_RE = /\bCC-\d{1,6}\b/;
+const FINDING_HREF = /^(?:\.\/)?itemdb\/findings\/[A-Z_]+\/(CC-\d{1,6})-[^/]*\.md$/;
 
 const textOf = n => typeof n === "string" ? n : (n.c || []).map(textOf).join("");
 
@@ -23,7 +24,13 @@ function node(n, i, recs, casts) {
   if (!TAGS.has(n.t)) return (n.c || []).map((c, j) => node(c, j, recs, casts));
   const kids = (n.c || []).map((c, j) => node(c, j, recs, casts));
   const props = { key: i };
-  if (n.t === "a") { props.href = n.href; props.rel = "noopener noreferrer nofollow"; if (/^https?:/.test(n.href)) props.target = "_blank"; }
+  if (n.t === "a") {
+    // CodeCome's report links a finding by its path in the repository (itemdb/findings/<STATE>/CC-NNNN-slug.md);
+    // that means nothing to the browser here, so it goes to the finding's own page in this web.
+    const f = FINDING_HREF.exec(n.href);
+    if (f) props.href = "#/finding/" + f[1];
+    else { props.href = n.href; props.rel = "noopener noreferrer nofollow"; if (/^https?:/.test(n.href)) props.target = "_blank"; }
+  }
   if ((n.t === "th" || n.t === "td") && n.align) props.class = "al-" + n.align;
   if (n.t === "table") return h("div", { key: i, class: "tablewrap" }, h("table", props, kids));
   const el = h(n.t, props, kids);

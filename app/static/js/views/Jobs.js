@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 @jesusdml
 import { modelIdLabel } from "/static/js/profiles.js";
 import { html, useState, useEffect, useRef } from "/static/js/lib.js";
-import { api, post } from "/static/js/api.js";
+import { api } from "/static/js/api.js";
 import { t, has, errText } from "/static/js/i18n.js";
 import { navigate } from "/static/js/router.js";
 import { PageHero } from "/static/js/components/PageHero.js";
@@ -89,19 +89,15 @@ export function Log({ id, short }) {
 
 export function Job({ id }) {
   const { data: d, error } = usePoll(() => api(`/api/jobs/${id}`), 2000, [id]);
-  const active = d && (d.job.status === "queued" || d.job.status === "running");
-  const cancel = async () => {
-    if (!confirm(t("job.confirm_cancel"))) return;
-    try { await post(`/api/jobs/${id}/cancel`); } catch (e) { alert(e.message); }
-  };
   const j = d && d.job;
+  // Emergency Stop in the Journey is the only place a running phase job is cancelled from (docs/
+  // TODO.md): this debug view is read-only on purpose, so it never grows a second stop control.
   const cmd = !j ? "make …" : j.action.startsWith("phase-") ? `make ${j.action}${j.finding ? " FINDING=" + j.finding : ""}`
     : `worker ${j.action}${j.target ? " " + j.target : ""}`;  // archive / rescue / upload: Python in the worker, no make
   return html`
     <${PageHero} eyebrow=${`#${id}`} title=${j ? phaseName(j.action) + (j.finding ? " · " + j.finding : "") : "…"}
       extraBack=${html` <span class="mut">·</span> <a href="#/jobs">${t("job.back")}</a>`}
       lede=${j && html`${jstatus(j.status)} <span>${t("job.meta", { id, user: j.requested_by, profile: profileName(j.profile) })}</span>`}
-      actions=${active && html`<button class="btn danger ondark" onClick=${cancel}>${t("job.cancel")}</button>`}
       term=${{ title: "~/codecome", cmd, lines: j ? [[j.status, j.status === "done" ? "tc-green" : j.status === "failed" ? "tc-red" : "tc-blue"],
         ...(j.exit_code != null ? [["exit:", "tc-dim", String(j.exit_code)]] : [])] : [] }} />
     ${error && !d && html`<p class="c-bad">${error.message}</p>`}

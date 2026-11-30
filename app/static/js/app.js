@@ -13,6 +13,7 @@ import { Findings, Finding } from "/static/js/views/Findings.js";
 import { Jobs, Job } from "/static/js/views/Jobs.js";
 import { Journey } from "/static/js/views/Journey.js";
 import { Learn } from "/static/js/views/Learn.js";
+import { FirstSteps } from "/static/js/views/FirstSteps.js";
 import { Report } from "/static/js/views/Report.js";
 import { Settings } from "/static/js/views/Settings.js";
 import { Archive } from "/static/js/views/Archive.js";
@@ -54,7 +55,8 @@ function Login({ onDone }) {
             onKeyDown=${e => { if (e.key === "Enter" && user.current.value) { e.preventDefault(); pass.current.focus(); } }} /></label>
         <label class="line"><span class="ps">Password:</span>
           <span class="pwbox"><input ref=${pass} name="p" type="password" class="noecho" autocomplete="current-password"
-            aria-label=${t("login.password")} onInput=${onPass} /><span class="pwmask" aria-hidden="true">${mask}<i class="cur"></i></span></span></label>
+            aria-label=${t("login.password")} onInput=${onPass}
+            onKeyDown=${e => { if (e.key === "Enter") { e.preventDefault(); submit(e); } }} /><span class="pwmask" aria-hidden="true">${mask}<i class="cur"></i></span></span></label>
         ${msg && html`<div class="err">${msg}</div>`}
         ${busy && html`<div class="dim">…</div>`}
         <div class="gap"></div>
@@ -78,6 +80,7 @@ function View({ route }) {
     case "finding": return html`<${Finding} id=${route.id} key=${route.id} />`;
     case "jobs": return html`<${Jobs} />`;
     case "learn": return html`<${Learn} />`;
+    case "first-steps": return html`<${FirstSteps} />`;
     case "report": return html`<${Report} />`;
     case "settings": return html`<${Settings} />`;
     case "archive": return html`<${Archive} />`;
@@ -88,10 +91,11 @@ function View({ route }) {
 
 function Shell({ user, onOut }) {
   const route = useRoute();
-  const tab = route.name === "home" ? "" : ["learn", "report", "settings", "archive"].includes(route.name) ? route.name : route.name.startsWith("job") ? "jobs" : "findings";
+  const tab = route.name === "home" ? "" : ["learn", "first-steps", "report", "settings", "archive"].includes(route.name) ? route.name : route.name.startsWith("job") ? "jobs" : "findings";
   return html`
     <header class="top">
       <h1>CodeCome</h1><span class="mut small">· ${user}</span><span class="grow"></span>
+      <a class=${"toplink" + (route.name === "first-steps" ? " on" : "")} href="#/first-steps"><${Icon} name="compass" /> ${t("tab.first_steps")}</a>
       <a class=${"toplink" + (route.name === "learn" ? " on" : "")} href="#/learn"><${Icon} name="book" /> ${t("tab.learn")}</a>
       <a class=${"toplink" + (route.name === "archive" ? " on" : "")} href="#/archive"><${Icon} name="box" /> ${t("tab.archive")}</a>
       <a class=${"toplink" + (route.name === "settings" ? " on" : "")} href="#/settings"><${Icon} name="gear" /> ${t("tab.settings")}</a>

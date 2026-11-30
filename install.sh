@@ -11,10 +11,13 @@
 # directories and permissions, the Python virtualenv, systemd units, HTTPS with a local CA,
 # the first admin account; then it starts the services and checks they answer.
 # Re-running it upgrades an existing installation (the answers are kept in its manifest).
-# CodeCome itself is NOT installed by this script: it must already be there (asked first).
+# CodeCome itself: if it is not already there, this installer OFFERS to install it too (git clone
+# a pinned tag + its own `make venv`) - asked first, same as before, nothing changes if declined.
 #
 # Options (all optional; interactive mode asks for anything not given):
-#   --codecome DIR        where CodeCome is                       (default /opt/CodeCome)
+#   --codecome DIR        where CodeCome is (or should be cloned)  (default /opt/CodeCome)
+#   --codecome-ref REF    CodeCome version to clone if missing     (default: a pinned commit; tag, branch or full hash)
+#   --install-codecome    with --yes: actually clone it if missing (default: ask; see note below)
 #   --prefix DIR          where CodeCome Web goes                 (default /opt/codecome-web)
 #   --data DIR            runtime data                            (default PREFIX/data)
 #   --archives DIR        encrypted archives                      (default /opt/codecome-archives)
@@ -28,16 +31,33 @@
 #   --admin NAME          first admin web user (password: asked, or one line on stdin with --yes)
 #   --admin-password-file F   read that password from F (first line; keep it 0600, delete it after)
 #   --skip-docker         do not check or offer Docker (e.g. it is managed elsewhere)
+#   --install-opencode    with --yes: install opencode if missing (default: ask)
+#   --opencode-version V  opencode version to install if missing   (default: 1.19.6)
 #   --yes                 do not ask; accept defaults and the warnings shown
+#
+# Note on --install-codecome: cloning CodeCome reaches the network and runs its own setup, unlike
+# every other --yes default here - so --yes ALONE still exits (same as before) if CodeCome is
+# missing; pass --install-codecome too for a fully unattended run that installs it.
 set -euo pipefail
 umask 022
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TLS_DIR=/etc/codecome-web/tls
 UNIT_DIR=/etc/systemd/system
-PKGS=(python3 python3-venv gpg openssl rsync acl ca-certificates curl iproute2)
+PKGS=(python3 python3-venv gpg openssl rsync acl ca-certificates curl iproute2 git)
+CODECOME_PKGS=(make python3 python3-venv git ca-certificates)  # what CodeCome's own `make venv` needs
+CODECOME_REPO="https://github.com/pruiz/CodeCome"
+# The CodeCome this web is built and tested against: v0.85-244-g3fcfe1b, i.e. 244 commits past its only
+# tag. The tag itself is too old (one Phase 1 prompt instead of 1a/1b/1c: the mock ran "successfully"
+# and produced nothing, seen for real 2026-11-30), so a full commit hash is pinned. Bump it when this
+# web is tested against a newer CodeCome.
+CODECOME_DEFAULT_REF="3fcfe1b7e11349e8fd6bbf769eee8269b13effba"
 YES=0
 SKIP_DOCKER=0
+INSTALL_CODECOME=0
+INSTALL_OPENCODE=0
+OPENCODE_VERSION="1.19.6"   # what the maintainer runs; the official installer only does OpenCode 1
+OPENCODE_LINK=""
 declare -A OPT=()
 CREATED_USERS=() CREATED_GROUPS=() ADDED_TO_GROUPS=() ACLS=() INSTALLED_PKGS=()
 
@@ -77,6 +97,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1 ;;
     --codecome) OPT[CODECOME]=$2; shift ;;
+    --codecome-ref) OPT[CODECOME_REF]=$2; shift ;;
     --prefix) OPT[PREFIX]=$2; shift ;;
     --data) OPT[DATA]=$2; shift ;;
     --archives) OPT[ARCHIVES]=$2; shift ;;
@@ -90,6 +111,9 @@ while [ $# -gt 0 ]; do
     --admin) OPT[ADMIN]=$2; shift ;;
     --admin-password-file) OPT[ADMIN_PW_FILE]=$2; shift ;;
     --skip-docker) SKIP_DOCKER=1 ;;
+    --install-opencode) INSTALL_OPENCODE=1 ;;
+    --opencode-version) OPENCODE_VERSION=$2; shift ;;
+    --install-codecome) INSTALL_CODECOME=1 ;;
     -h|--help) sed -n '5,32s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) die "Unknown option: $1 (see --help)" ;;
   esac
@@ -105,6 +129,42 @@ command -v systemctl >/dev/null || die "systemd is required."
 
 say "CodeCome Web installer — $(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/pyproject.toml")"
 
+# CodeCome's own setup: `make venv` needs make and python3-venv, which a minimal Debian lacks
+# (seen for real 2026-11-30) and which the general package step comes too late to provide.
+codecome_venv() {
+  local m=() p
+  for p in "${CODECOME_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || m+=("$p"); done
+  if [ "${#m[@]}" -gt 0 ]; then
+    say "Installing what CodeCome's setup needs: ${m[*]}"
+    DEBIAN_FRONTEND=noninteractive apt-get update -q \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${m[@]}" \
+      || die "Could not install: ${m[*]}"
+    INSTALLED_PKGS+=("${m[@]}")
+  fi
+  say "Setting up CodeCome's own virtualenv (make venv - its own requirements.txt, nothing duplicated here)..."
+  # CodeCome's CodeQL download (~400 MB) prints no progress, so a minute-long silence looks like a hang
+  # (user, 2026-11-30). It writes a growing zip under its own tmp/: watch that file and say how far it got.
+  ( cd "$CODECOME" && make venv ) &
+  local mpid=$! rc=0
+  (
+    last=0
+    while kill -0 "$mpid" 2>/dev/null; do
+      f=$(ls -t "$CODECOME"/tmp/codecome-codeql-*/*.zip 2>/dev/null | head -1 || true)
+      if [ -n "$f" ]; then
+        sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+        printf '  CodeQL download: %d MB so far (%d kB/s)\n' $((sz / 1048576)) $(( (sz - last) / 1024 / 15 ))
+        last=$sz
+      fi
+      sleep 15
+    done
+  ) &
+  local wpid=$!
+  wait "$mpid" || rc=$?
+  kill "$wpid" 2>/dev/null || true; wait "$wpid" 2>/dev/null || true
+  [ "$rc" -eq 0 ] \
+    || die "CodeCome's own 'make venv' failed in $CODECOME - read the error above (network? missing package?), then re-run this installer."
+}
+
 # ---------------------------------------------------------------- 1. CodeCome first
 step "1/9 CodeCome"
 ask CODECOME "Where is CodeCome installed?" "${OPT[CODECOME]:-/opt/CodeCome}"
@@ -112,15 +172,65 @@ CODECOME=${CODECOME%/}
 safe_path "$CODECOME"
 if [ ! -d "$CODECOME" ] || [ ! -f "$CODECOME/Makefile" ] || [ ! -d "$CODECOME/itemdb" ]; then
   warn "CodeCome was not found in $CODECOME (it needs at least a Makefile and an itemdb/ folder)."
-  say  "CodeCome Web is an interface for CodeCome, so CodeCome must be installed first."
-  say  "Install CodeCome first (https://github.com/pruiz/CodeCome), then run this installer again."
-  say  "Nothing has been changed."
-  exit 3
+  if [ -e "$CODECOME" ] && [ -n "$(ls -A "$CODECOME" 2>/dev/null)" ]; then
+    say  "$CODECOME already exists and is not empty, so it will not be cloned into automatically."
+    say  "Install CodeCome first ($CODECOME_REPO), then run this installer again."
+    say  "Nothing has been changed."
+    exit 3
+  fi
+  # Under --yes (unattended), fetching and running a third-party project's own setup is NOT
+  # implied by "accept the defaults" alone - unlike every other --yes default here, it reaches
+  # out to the network and runs code this installer does not control. Needs the explicit
+  # --install-codecome flag in that mode; interactively it's still just a normal confirm().
+  INSTALL_IT=0
+  if [ "${INSTALL_CODECOME:-0}" = 1 ] || { [ "$YES" != 1 ] && confirm "Install CodeCome now (git clone into $CODECOME)?" y; }; then
+    INSTALL_IT=1
+  fi
+  if [ "$INSTALL_IT" = 1 ]; then
+    ask CODECOME_REF "Which CodeCome version (tag/branch)?" "${OPT[CODECOME_REF]:-$CODECOME_DEFAULT_REF}"
+    command -v git >/dev/null || { DEBIAN_FRONTEND=noninteractive apt-get update -q \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y -q git && INSTALLED_PKGS+=(git); }
+    command -v git >/dev/null || die "git is required to install CodeCome automatically."
+    say "Cloning CodeCome ($CODECOME_REF) into $CODECOME..."
+    if [[ "$CODECOME_REF" =~ ^[0-9a-f]{40}$ ]]; then  # a full commit hash: clone cannot take one, fetch can
+      { git init -q "$CODECOME" && git -C "$CODECOME" remote add origin "$CODECOME_REPO" \
+          && git -C "$CODECOME" fetch -q --depth 1 origin "$CODECOME_REF" \
+          && git -C "$CODECOME" -c advice.detachedHead=false checkout -q FETCH_HEAD; } \
+        || { rm -rf "$CODECOME"; die "Could not fetch CodeCome $CODECOME_REF from $CODECOME_REPO."; }
+    else
+      git clone --quiet --depth 1 --branch "$CODECOME_REF" "$CODECOME_REPO" "$CODECOME" \
+        || die "Could not clone CodeCome from $CODECOME_REPO (ref $CODECOME_REF)."
+    fi
+    codecome_venv
+    say "CodeCome installed in $CODECOME"
+  else
+    say "Install CodeCome first ($CODECOME_REPO), then run this installer again."
+    say "Nothing has been changed."
+    exit 3
+  fi
+else
+  for f in codecome.yml tools/gate-check.py src; do
+    [ -e "$CODECOME/$f" ] || { warn "$CODECOME/$f is missing (an adapted CodeCome?)."; confirm "Use this CodeCome anyway?" y || exit 3; }
+  done
+  say "CodeCome found in $CODECOME"
+  if [ ! -x "$CODECOME/.venv/bin/python" ]; then  # e.g. a clone whose setup failed on a previous run
+    warn "$CODECOME has no .venv (CodeCome's own 'make venv' has not been run)."
+    if [ "${INSTALL_CODECOME:-0}" = 1 ] || { [ "$YES" != 1 ] && confirm "Run CodeCome's setup now (make venv)?" y; }; then
+      codecome_venv
+    else
+      warn "Continuing: phases will fail until 'make venv' has been run in $CODECOME."
+    fi
+  fi
 fi
-for f in codecome.yml tools/gate-check.py src; do
-  [ -e "$CODECOME/$f" ] || { warn "$CODECOME/$f is missing (an adapted CodeCome?)."; confirm "Use this CodeCome anyway?" y || exit 3; }
-done
-say "CodeCome found in $CODECOME"
+
+# Seen for real (2026-11-29): a CodeCome checkout is normally managed by a human admin account
+# (git pull, etc.), group-writable so they and collaborators can push updates - but the web
+# process refuses to trust a group/world-writable gate-check.py (CC-0001 defence in depth: the
+# worker, which runs the audited job code, must not be able to plant/swap it). Fix it here, once,
+# instead of letting every launch fail with a silent "gate check unavailable" after install.
+# WORKER_USER is not decided yet at this point, so this first pass only covers gate-check.py; the
+# codecome.yml half of the same script runs again later, once WORKER_USER is known.
+bash "$SRC/tools/fix-codecome-perms.sh" "$CODECOME" || true
 
 # ---------------------------------------------------------------- 2. where we go (and upgrade?)
 step "2/9 Where CodeCome Web goes"
@@ -199,6 +309,27 @@ if command -v docker >/dev/null && getent group docker >/dev/null && ! id -nG "$
   fi
 fi
 
+# opencode: CodeCome runs EVERY phase through it (even the mock profile), so without it nothing runs
+# (seen for real 2026-11-30 on a minimal Debian). It is the official installer of a third party, so
+# it is asked about, shown, and - under --yes - needs its own flag, like cloning CodeCome. It runs
+# as the worker (its home gets ~/.opencode), then /usr/local/bin gets a link so the service finds it.
+if ! command -v opencode >/dev/null; then
+  warn "opencode (the agent CLI CodeCome runs on) is not installed: no phase can run without it."
+  if [ "$INSTALL_OPENCODE" = 1 ] || { [ "$YES" != 1 ] && confirm "Install opencode $OPENCODE_VERSION now (official installer, https://opencode.ai/install, run as $WORKER_USER)?" y; }; then
+    OC_TMP=$(mktemp); trap 'rm -f "$OC_TMP"' EXIT
+    curl -fsSL https://opencode.ai/install -o "$OC_TMP" || die "Could not download the opencode installer."
+    chmod 0644 "$OC_TMP"
+    as_user "$WORKER_USER" env HOME="$WORKER_HOME" bash "$OC_TMP" --version "$OPENCODE_VERSION" --no-modify-path \
+      || die "The opencode installer failed - see its output above."
+    [ -x "$WORKER_HOME/.opencode/bin/opencode" ] || die "opencode was not found in $WORKER_HOME/.opencode/bin after installing."
+    ln -sf "$WORKER_HOME/.opencode/bin/opencode" /usr/local/bin/opencode
+    OPENCODE_LINK=/usr/local/bin/opencode
+    say "opencode $(as_user "$WORKER_USER" /usr/local/bin/opencode --version 2>/dev/null || echo "$OPENCODE_VERSION") installed ($OPENCODE_LINK)"
+  else
+    warn "Continuing without opencode: install it (https://opencode.ai/docs/#install) before running any phase."
+  fi
+fi
+
 grant_traverse() {  # grant_traverse USER PATH: +x on every parent the user cannot cross (ACL, not chmod)
   local u=$1 d; d=$(dirname "$2")
   while [ "$d" != / ]; do
@@ -226,11 +357,18 @@ if ! as_user "$WEB_USER" test -r "$CODECOME/itemdb" -a -x "$CODECOME/itemdb"; th
     ACLS+=("$CODECOME|u:$WEB_USER|R")
   else warn "The web will not be able to show findings until it can read $CODECOME."; fi
 fi
+# codecome.yml itself (seen for real, 2026-11-30): the ACLs above cover new files, but an existing
+# codecome.yml - CodeCome's own, not ours - may still refuse the worker write access it needs to
+# rename an audit on upload (app/project_cfg.py set_name() rewrites it in place on purpose).
+bash "$SRC/tools/fix-codecome-perms.sh" "$CODECOME" "$WORKER_USER" || true
 
 # ---------------------------------------------------------------- 6. code, venv, config, dirs
 step "6/9 Code, Python environment and directories"
 if [ "$UPGRADE" = 1 ]; then systemctl stop codecome-web codecome-worker 2>/dev/null || true; fi
-install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/config" "$PREFIX/deploy"
+install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/deploy"
+# config/ is shared: the web writes profiles.json and providers.json from Settings (seen for real on the
+# first deployment: it was root-only and every save failed), so it is group-writable by the service group.
+install -d -o root -g "$GROUP" -m 2775 "$PREFIX/config"
 rsync -a --delete --exclude __pycache__ "$SRC/app" "$SRC/tools" "$PREFIX/"
 install -o root -g root -m 0644 "$SRC/worker.py" "$SRC/requirements.txt" "$SRC/pyproject.toml" \
   "$SRC/LICENSE" "$SRC/AGPL-LICENSE" "$SRC/NOTICE" "$PREFIX/"
@@ -238,9 +376,14 @@ install -o root -g root -m 0755 "$SRC/deploy/tls-setup.sh" "$PREFIX/deploy/tls-s
 install -o root -g root -m 0755 "$SRC/uninstall.sh" "$PREFIX/uninstall.sh"
 rsync -a --delete "$SRC/deploy/templates" "$PREFIX/deploy/"
 [ -e "$PREFIX/config/profiles.json" ] || install -m 0644 "$SRC/config/profiles.example.json" "$PREFIX/config/profiles.json"
+[ -e "$PREFIX/config/providers.json" ] || install -m 0644 "$SRC/config/providers.example.json" "$PREFIX/config/providers.json"
+[ -e "$PREFIX/config/opencode.json" ] || install -m 0664 "$SRC/config/opencode.example.json" "$PREFIX/config/opencode.json"
 install -m 0644 "$SRC/config/prices.json" "$PREFIX/config/prices.json"   # ours: refreshed on upgrade
 [ -d "$SRC/config/mock" ] && rsync -a "$SRC/config/mock" "$PREFIX/config/"
-chown -R root:root "$PREFIX/app" "$PREFIX/tools" "$PREFIX/config"; chmod -R go-w "$PREFIX/app" "$PREFIX/tools"
+chown -R root:root "$PREFIX/app" "$PREFIX/tools"; chmod -R go-w "$PREFIX/app" "$PREFIX/tools"
+chown -R root:"$GROUP" "$PREFIX/config"
+chmod 0664 "$PREFIX/config/profiles.json" "$PREFIX/config/providers.json" "$PREFIX/config/opencode.json"
+chmod 0644 "$PREFIX/config/prices.json"   # ours, refreshed on upgrade: not writable by the services
 [ -x "$PREFIX/.venv/bin/python" ] || python3 -m venv "$PREFIX/.venv"
 "$PREFIX/.venv/bin/pip" install -q --disable-pip-version-check -r "$PREFIX/requirements.txt"
 # Data: web and worker share it through GROUP (setgid keeps the group on new files).
@@ -300,8 +443,10 @@ render() {  # render TEMPLATE OUT
 }
 render "$PREFIX/deploy/templates/codecome-web.service.in" "$UNIT_DIR/codecome-web.service"
 render "$PREFIX/deploy/templates/codecome-worker.service.in" "$UNIT_DIR/codecome-worker.service"
+# The mock model (loopback only, no cost): lets a first run be tried with no GPU and no API key.
+render "$PREFIX/deploy/templates/codecome-mock.service.in" "$UNIT_DIR/codecome-mock.service"
 systemctl daemon-reload
-systemctl enable --now codecome-worker codecome-web >/dev/null
+systemctl enable --now codecome-mock codecome-worker codecome-web >/dev/null
 
 # What earlier runs created is kept, so uninstall can undo all of it. Plain bash: values contain '|'.
 merged() {  # merged KEY current-items... -> previous + current, unique, space separated
@@ -318,6 +463,7 @@ merged() {  # merged KEY current-items... -> previous + current, unique, space s
   echo "ADDED_TO_GROUPS=$(merged ADDED_TO_GROUPS "${ADDED_TO_GROUPS[@]}")"
   echo "ACLS=$(merged ACLS "${ACLS[@]}")"
   echo "INSTALLED_PKGS=$(merged INSTALLED_PKGS "${INSTALLED_PKGS[@]}")"
+  echo "OPENCODE_LINK=${OPENCODE_LINK:-$(grep -m1 '^OPENCODE_LINK=' "$MANIFEST" 2>/dev/null | cut -d= -f2-)}"
 } > "$MANIFEST.new"
 mv "$MANIFEST.new" "$MANIFEST"; chmod 0644 "$MANIFEST"
 
@@ -329,7 +475,7 @@ for _ in $(seq 1 20); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$TLS_DIR/ca.crt" "$URL" || true)" = 200 ]; then ok=1; break; fi
   sleep 1
 done
-for s in codecome-worker codecome-web; do printf '  %-16s %s\n' "$s" "$(systemctl is-active "$s")"; done
+for s in codecome-mock codecome-worker codecome-web; do printf '  %-16s %s\n' "$s" "$(systemctl is-active "$s")"; done
 [ "$ok" = 1 ] || die "The web does not answer at $URL. See: journalctl -u codecome-web -n 50"
 
 say ""
@@ -345,7 +491,6 @@ say "   Firefox: Settings -> Certificates -> Authorities -> Import). Check the f
 say "  SHA-256 $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
 say "  SHA-1   $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha1 | cut -d= -f2)"
 say ""
-say "API keys for the models: $WORKER_HOME/worker.env (0600, the worker's only), e.g. ANTHROPIC_API_KEY=..."
-say "  then: sudo systemctl restart codecome-worker"
+say "API keys for the models: set them in the web (Settings -> Providers); they are write-only and need no restart."
 say "More web users: sudo -u $WEB_USER env CODECOME_USERS=$USERS_FILE $PREFIX/.venv/bin/python $PREFIX/tools/adduser.py NAME"
 say "Uninstall: sudo $PREFIX/uninstall.sh   (keeps data, archives and users unless --purge)"

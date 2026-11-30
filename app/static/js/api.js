@@ -20,6 +20,9 @@ export async function api(path, opts) {
 export const post = (path, body) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
+export const del = (path, body) =>
+  api(path, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
 const FINAL_JOB = ["done", "failed", "cancelled", "interrupted"];
 const wait = ms => new Promise(ok => setTimeout(ok, ms));
 

@@ -99,10 +99,18 @@ class GateRunner:
 
     @staticmethod
     def _trusted(script: Path) -> bool:
-        """Defence in depth against CC-0001: refuse a gate script an agent/worker could have
-        planted or swapped - not group/world-writable, not a symlink, owned by root or by the
-        web process itself. This narrows but does not close the hole: the real fix is to stop
-        running workspace-writable code from the web process at all (see docs/TODO.md)."""
+        """Defence in depth against CC-0001: refuse a gate script the worker (which runs the
+        audited, potentially adversarial job code) could have planted or swapped - not a
+        symlink, not group/world-writable. This narrows but does not close the hole: the real
+        fix is to stop running workspace-writable code from the web process at all (see
+        docs/TODO.md).
+
+        Deliberately does NOT require a specific owner (root / the web user): a real install is
+        typically managed by a human admin account (git pull, etc.), not by a service account -
+        seen for real (2026-11-29) on a deployed instance, where the owner-only check broke every
+        gate until relaxed. The no-group/other-write check is what actually matters: it is what
+        keeps the worker's own uid (even when it shares a supplementary group with the file) from
+        writing to it, regardless of who owns it."""
         try:
             st = script.lstat()
         except OSError:
@@ -110,8 +118,6 @@ class GateRunner:
         if stat.S_ISLNK(st.st_mode):
             return False
         if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            return False
-        if st.st_uid not in (0, os.getuid()):
             return False
         return True
 

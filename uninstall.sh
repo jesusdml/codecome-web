@@ -42,7 +42,7 @@ if [ "$PURGE" = 1 ] && [ -d "$ARCHIVES" ] && [ -n "$(ls -A "$ARCHIVES" 2>/dev/nu
 fi
 
 echo "== services"
-for s in codecome-web codecome-worker; do
+for s in codecome-web codecome-worker codecome-mock; do
   systemctl disable --now "$s" 2>/dev/null || true
   rm -f "/etc/systemd/system/$s.service"
 done
@@ -66,6 +66,8 @@ if [ "$PURGE" = 1 ]; then
   done
   echo "== group memberships, users and groups created by the installer"
   for e in ${M[ADDED_TO_GROUPS]-}; do gpasswd -d "${e%%:*}" "${e##*:}" >/dev/null 2>&1 || true; done
+  # the link the installer put in /usr/local/bin for opencode, only if it still points into a home it made
+  if [ -n "${M[OPENCODE_LINK]-}" ] && [ -L "${M[OPENCODE_LINK]}" ] && [[ "$(readlink "${M[OPENCODE_LINK]}")" == */.opencode/bin/opencode ]]; then rm -f "${M[OPENCODE_LINK]}"; fi
   for u in ${M[CREATED_USERS]-}; do userdel -r "$u" 2>/dev/null || userdel "$u" 2>/dev/null || true; done
   for g in ${M[CREATED_GROUPS]-}; do groupdel "$g" 2>/dev/null || true; done
   rm -f "$MANIFEST" "$MANIFEST.new" "$PREFIX/uninstall.sh"
