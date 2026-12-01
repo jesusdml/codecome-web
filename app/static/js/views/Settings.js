@@ -2,118 +2,16 @@
 // SPDX-FileCopyrightText: 2026 @jesusdml
 import { html, useState, useEffect } from "/static/js/lib.js";
 import { Icon } from "/static/js/components/Icon.js";
-import { api, post, follow, ApiError } from "/static/js/api.js";
+import { api, post, follow } from "/static/js/api.js";
 import { t, errText } from "/static/js/i18n.js";
 import { profileName } from "/static/js/format.js";
+import { PageHero } from "/static/js/components/PageHero.js";
 
 const PH = ["1", "2", "3", "4", "5", "6"];
 const phTitle = k => `${k} · ${t(`phase.${k}.title`)}`;
 
 function LocalWarn() {
   return html`<div class="warnbox"><${Icon} name="warn" /> ${t("settings.local_warn")}</div>`;
-}
-
-const ARCHIVE_RE = /\.(zip|tgz|tar\.gz)$/i;
-
-// PUT the raw file. XHR and not fetch: fetch has no upload progress.
-function putFile(file, onProgress) {
-  return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
-    x.open("PUT", "/api/upload");
-    x.setRequestHeader("Content-Type", "application/octet-stream");
-    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    x.onload = () => {
-      let b = {};
-      try { b = JSON.parse(x.responseText); } catch (e) { /* not JSON: generic error below */ }
-      if (x.status === 401) { window.dispatchEvent(new Event("auth-lost")); reject(new Error("login")); return; }
-      if (x.status >= 200 && x.status < 300) resolve(b); else reject(new ApiError(b.detail));
-    };
-    x.onerror = () => reject(new Error(t("upload.net_error")));
-    x.send(file);
-  });
-}
-
-
-
-// Empty WITHOUT archiving: folded away under the archive button, its own confirmation
-// (type the project name + "everything is deleted for good"). No password: nothing is kept.
-function ResetBox({ d, nothing, onDone }) {
-  const [name, setName] = useState(""), [ack, setAck] = useState(false), [busy, setBusy] = useState(false);
-  const [ok, setOk] = useState(""), [bad, setBad] = useState("");
-  const ready = !busy && name.trim() === d.archive_confirm && ack;
-  const go = async () => {
-    if (!confirm(t("reset.last_chance", { name: d.archive_confirm }))) return;
-    setBad(""); setOk(""); setBusy(true);
-    try {
-      const r = await post("/api/reset", { confirm: name.trim(), understood: ack });
-      const job = await follow(r.id);
-      if (job.status === "done") { setOk(t("reset.done", { files: (job.result || {}).files })); setName(""); setAck(false); onDone(); }
-      else setBad(job.error ? errText(job.error) : t("upload.failed"));
-    } catch (e) { setBad(e.message); }
-    setBusy(false);
-  };
-  if (nothing && !ok) return null;  // nothing to empty (but keep showing the result once done)
-  return html`<details class="resetbox" open=${!!ok || undefined}>
-    <summary>${t("reset.summary")}</summary>
-    <p class="small">${t("reset.hint")}</p>
-    <label class="small">${t("archive.type_name", { name: d.archive_confirm })}
-      <input class="pwfield mono" autocomplete="off" spellcheck="false" disabled=${busy} value=${name}
-        placeholder=${d.archive_confirm} onInput=${e => setName(e.target.value)} /></label>
-    <label class="small check"><input type="checkbox" disabled=${busy} checked=${ack} onChange=${e => setAck(e.target.checked)} />
-      ${t("reset.ack")}</label>
-    ${busy && html`<p class="small">${t("reset.working")}</p>`}
-    ${ok && html`<p class="small c-ok">${ok}</p>`}
-    ${bad && html`<p class="small c-bad">${bad}</p>`}
-    <button class="btn danger outline" disabled=${!ready} onClick=${go}><${Icon} name="reset" /> ${t("reset.btn")}</button>
-  </details>`;
-}
-
-// Archive & reset: admin only. Typing the project name + the password twice + the "I understand"
-// box. The password is never stored: if it is lost, the archive cannot be opened.
-function ArchiveCard({ d, onDone }) {
-  const [name, setName] = useState(""), [pw, setPw] = useState(""), [pw2, setPw2] = useState("");
-  const [ack, setAck] = useState(false), [busy, setBusy] = useState(false), [ok, setOk] = useState(""), [bad, setBad] = useState("");
-  const min = d.archive_min_password;
-  const nothing = d.src_empty;
-  const problem = !name ? "" : name.trim() !== d.archive_confirm ? t("archive.name_mismatch")
-    : pw && pw.length < min ? t("error.password_too_short", { min }) : pw2 && pw !== pw2 ? t("archive.pw_mismatch") : "";
-  const ready = d.can_edit && !busy && !nothing && name.trim() === d.archive_confirm && pw.length >= min && pw === pw2 && ack;
-  const go = async () => {
-    setBad(""); setOk(""); setBusy(true);
-    try {
-      const r = await post("/api/archive", { confirm: name.trim(), password: pw });
-      setPw(""); setPw2("");
-      const job = await follow(r.id);
-      if (job.status === "done") {
-        setOk(t("archive.done", { id: (job.result || {}).archive, files: (job.result || {}).files }));
-        setName(""); setAck(false); onDone();
-      } else setBad(job.error ? errText(job.error) : t("upload.failed"));
-    } catch (e) { setBad(e.message); }
-    setBusy(false);
-  };
-  const off = !d.can_edit || busy || nothing;
-  return html`<section class="learn danger archive">
-    <h3>${t("settings.reset")}</h3>
-    <p class="small mut">${t("archive.hint")}</p>
-    ${!d.can_edit && html`<p class="small c-warn">${t("archive.admin_only")}</p>`}
-    ${d.can_edit && nothing && html`<p class="small mut">${t("archive.nothing")}</p>`}
-    <label class="small">${t("archive.type_name", { name: d.archive_confirm })}
-      <input class="pwfield mono" autocomplete="off" spellcheck="false" disabled=${off} value=${name}
-        placeholder=${d.archive_confirm} onInput=${e => setName(e.target.value)} /></label>
-    <label class="small">${t("archive.password", { min })}
-      <input type="password" class="pwfield" autocomplete="new-password" disabled=${off} value=${pw} onInput=${e => setPw(e.target.value)} /></label>
-    <label class="small">${t("archive.password2")}
-      <input type="password" class="pwfield" autocomplete="new-password" disabled=${off} value=${pw2} onInput=${e => setPw2(e.target.value)} /></label>
-    <label class="small check"><input type="checkbox" disabled=${off} checked=${ack} onChange=${e => setAck(e.target.checked)} />
-      ${t("archive.ack")}</label>
-    <p class="small mut">${t("archive.http_note")}</p>
-    ${problem && html`<p class="small c-warn">${problem}</p>`}
-    ${busy && html`<p class="small">${t("archive.working")}</p>`}
-    ${ok && html`<p class="small c-ok">${ok}</p>`}
-    ${bad && html`<p class="small c-bad">${bad}</p>`}
-    <button class="btn danger" disabled=${!ready} onClick=${go}><${Icon} name="reset" /> ${t("settings.reset_btn")}</button>
-    ${d.can_edit && html`<${ResetBox} d=${d} nothing=${nothing} onDone=${onDone} />`}
-  </section>`;
 }
 
 // ---------- Providers (docs/TODO.md "Provider/Profile/Mock design", 2026-11-30) ----------
@@ -280,7 +178,7 @@ function ProviderModels({ provider, editable, onDone }) {
         <input type="checkbox" disabled=${!editable} checked=${m.enabled} aria-label=${m.label}
           onChange=${e => toggle(name, e.target.checked)} />
         <b>${m.label}</b> <span class="mono small mut">${name}</span>
-        ${editable && html`<button type="button" class="btn small danger outline" onClick=${() => remove(name)}>${t("archive.delete")}</button>`}
+        ${editable && html`<button type="button" class="btn small danger outline" title=${t("providers.model_remove_hint")} onClick=${() => remove(name)}>${t("providers.model_remove")}</button>`}
       </div>`)}
     </div>
     ${editable && html`<${DiscoverModels} provider=${provider} onDone=${onDone} />`}
@@ -337,46 +235,74 @@ function ProvidersCard({ d, onDone }) {
 // Simple list (user, 2026-11-30: the inline phase grid on every row was too busy) - a plain row
 // per profile with exactly three actions. Activate and Edit live behind their own popups;
 // Delete keeps the native confirm() it already had.
-function ProfileCreateForm({ onDone, onCancel }) {
-  const [name, setName] = useState("");
+// New profile: straight into the same dialog as Edit (user, 2026-12-01), name and the six phase picks
+// together. The profile does not exist yet, so the picks are kept here and saved on "Save".
+function ProfileCreateDialog({ combos, onClose, onDone }) {
+  const [name, setName] = useState(""), [enabled, setEnabled] = useState(true), [picks, setPicks] = useState({});
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  useEffect(() => {
+    const esc = e => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, []);
+  const localPicked = Object.values(picks).some(v => (combos.find(m => m.provider_id + "/" + m.model === v) || {}).kind === "local");
   const save = async e => {
     e.preventDefault();
     setErr(""); setBusy(true);
+    const url = `/api/settings/profiles/${encodeURIComponent(name.trim())}`;
+    const put = (u, body) => api(u, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     try {
-      await api(`/api/settings/profiles/${name}`, { method: "PUT",
-        headers: { "Content-Type": "application/json" }, body: "{}" });
-      onDone();
-    } catch (x) { setErr(x.message); }
-    setBusy(false);
+      await put(url, { enabled, create: true });
+      for (const k of PH) if (picks[k]) await put(`${url}/phases/${k}`, { model: picks[k] });
+      onDone(); onClose();
+    } catch (x) { setErr(x.message); setBusy(false); onDone(); }  // a half-saved profile is shown, not hidden
   };
-  return html`<form class="profileform" onSubmit=${save}>
-    <label class="small">${t("profiles.name")}<input type="text" value=${name} required
-      spellcheck="false" maxlength="60" placeholder="my-profile" onInput=${e => setName(e.target.value)} /></label>
-    ${err && html`<div class="c-bad small">${err}</div>`}
-    <div class="modalbtns">
-      <button type="button" class="btn" disabled=${busy} onClick=${onCancel}>${t("assume.cancel")}</button>
-      <button class="btn primary" disabled=${busy || !name}>${t("profiles.save")}</button>
-    </div>
-  </form>`;
+  return html`<div class="modalbg" onMouseDown=${e => { if (e.target === e.currentTarget) onClose(); }}>
+    <form class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-new-title" onSubmit=${save}>
+      <h3 id="profile-new-title">${t("profiles.add")}</h3>
+      <label class="small">${t("profiles.name")}<input type="text" value=${name} required autofocus
+        spellcheck="false" maxlength="60" onInput=${e => setName(e.target.value)} /></label>
+      <label class="small check"><input type="checkbox" checked=${enabled} onChange=${e => setEnabled(e.target.checked)} />
+        ${t("settings.enabled")}</label>
+      <p class="small mut">${t("settings.defaults")}. ${t("settings.defaults_hint")}</p>
+      <div class="phasegrid">
+        ${PH.map(k => html`<${PhaseSelect} phase=${k} value=${picks[k] || ""} combos=${combos} ro=${busy}
+          onChange=${v => setPicks({ ...picks, [k]: v })} />`)}
+      </div>
+      ${localPicked && html`<${LocalWarn} />`}
+      ${err && html`<div class="c-bad small">${err}</div>`}
+      <div class="modalbtns">
+        <button type="button" class="btn" disabled=${busy} onClick=${onClose}>${t("assume.cancel")}</button>
+        <button class="btn primary" disabled=${busy || !name.trim()}>${t("profiles.save")}</button>
+      </div>
+    </form>
+  </div>`;
+}
+
+// One phase's Provider/model pick. The Mock's models are not offered (user, 2026-12-01: the mock has
+// its own demo profile, it is not something to mix into a real one); a value already set is always
+// shown, even a Mock one, so an existing profile never looks empty.
+function PhaseSelect({ phase, value, combos, ro, onChange }) {
+  const offered = combos.filter(m => m.kind !== "mock");
+  const cur = combos.find(m => m.provider_id + "/" + m.model === value);
+  const extra = value && !offered.includes(cur) ? [cur || { provider_id: value.split("/")[0], model: value.split("/").slice(1).join("/"), provider_label: value, label: "" }] : [];
+  return html`<div class=${"phaserow" + (value ? " " + tintClass(value, combos) : "")}>
+    <span>${phTitle(phase)}</span>
+    <select disabled=${ro} value=${value || ""} onChange=${e => onChange(e.target.value || null)}>
+      <option value="">${t("settings.none")}</option>
+      ${[...extra, ...offered].map(m => html`<option value=${m.provider_id + "/" + m.model}>
+        ${m.provider_label}${m.label ? " / " + m.label : ""}${m.kind === "local" ? " ⚠" : ""}</option>`)}
+    </select>
+  </div>`;
 }
 
 function PhaseRow({ profile, phase, combos, ro, onDone }) {
-  const cur = (profile.phase_models || {})[phase] || "";
-  const pick = async e => {
-    const value = e.target.value || null;
-    await api(`/api/settings/profiles/${profile.name}/phases/${phase}`, { method: "PUT",
+  const pick = async value => {
+    await api(`/api/settings/profiles/${encodeURIComponent(profile.name)}/phases/${phase}`, { method: "PUT",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: value }) });
     onDone();
   };
-  return html`<div class=${"phaserow" + (cur ? " " + tintClass(cur, combos) : "")}>
-    <span>${phTitle(phase)}</span>
-    <select disabled=${ro} value=${cur} onChange=${pick}>
-      <option value="">${t("settings.none")}</option>
-      ${combos.map(m => html`<option value=${m.provider_id + "/" + m.model}>
-        ${m.provider_label} / ${m.label}${m.kind === "local" ? " ⚠" : ""}</option>`)}
-    </select>
-  </div>`;
+  return html`<${PhaseSelect} phase=${phase} value=${(profile.phase_models || {})[phase] || ""} combos=${combos} ro=${ro} onChange=${pick} />`;
 }
 
 // Edit popup: rename + enabled, and the "Assigned model per phase" grid that used to sit inline.
@@ -459,7 +385,7 @@ function ActivateDialog({ profile, onClose, onDone }) {
 
 function ProfileRow({ profile, isActive, onActivate, onEdit, onDelete }) {
   return html`<div class="profilerow">
-    <b>${profileName(profile.name)}</b> <span class="mono small mut">${profile.name}</span>
+    <b>${profileName(profile.name)}</b>${profileName(profile.name) !== profile.name && html` <span class="mono small mut">${profile.name}</span>`}
     ${!profile.enabled && html`<span class="small mut">${t("profile.disabled_suffix")}</span>`}
     ${isActive && html`<span class="tag ok">${t("settings.is_active")}</span>`}
     <span class="grow"></span>
@@ -488,96 +414,12 @@ function ProfilesCard({ d, onDone }) {
         onActivate=${() => setActivating(p.name)} onEdit=${() => setEditingName(p.name)} onDelete=${() => del(p.name)} />`)}
     </div>
     ${err && html`<div class="c-bad small">${err}</div>`}
-    ${adding
-      ? html`<${ProfileCreateForm} onCancel=${() => setAdding(false)} onDone=${() => { setAdding(false); onDone(); }} />`
-      : html`<button type="button" class="btn" onClick=${() => setAdding(true)}>${t("profiles.add")}</button>`}
+    <button type="button" class="btn" disabled=${ro} onClick=${() => setAdding(true)}>${t("profiles.add")}</button>
+    ${adding && html`<${ProfileCreateDialog} combos=${d.enabled_models} onClose=${() => setAdding(false)} onDone=${onDone} />`}
     ${editingProfile && html`<${ProfileEditDialog} profile=${editingProfile} combos=${d.enabled_models} ro=${ro}
       onClose=${() => setEditingName(null)} onDone=${onDone} />`}
     ${activatingProfile && html`<${ActivateDialog} profile=${activatingProfile}
       onClose=${() => setActivating(null)} onDone=${onDone} />`}
-  </section>`;
-}
-
-function UploadCard({ d, onDone }) {
-  const [file, setFile] = useState(null), [pw, setPw] = useState(""), [stage, setStage] = useState(""), [proj, setProj] = useState("");
-  const [pct, setPct] = useState(0), [ok, setOk] = useState(""), [bad, setBad] = useState(""), [over, setOver] = useState(false);
-  const busy = stage === "sending" || stage === "extracting";
-  const blocked = !d.can_edit ? t("upload.admin_only") : !d.src_empty ? t("upload.empty_src") : "";
-  const off = !!blocked || busy;
-  const pick = f => {
-    setBad(""); setOk(""); setFile(null);
-    if (!f) return;
-    if (!ARCHIVE_RE.test(f.name)) { setBad(t("upload.bad_ext")); return; }
-    if (f.size > d.upload_max_mb * 1048576) { setBad(t("error.upload_too_large", { max_mb: d.upload_max_mb })); return; }
-    setFile(f);
-    // A starting point for the new audit's name: the file name without extension or "-main"/"-master".
-    setProj(f.name.replace(/\.(zip|tgz|tar\.gz)$/i, "").replace(/[-_](main|master)$/i, "").replace(/[^\p{L}\p{N} ._-]+/gu, "-").slice(0, 80));
-  };
-  const projOk = /^[\p{L}\p{N}_][\p{L}\p{N}_ .-]{0,79}$/u.test(proj.trim()) && !/[ .]$/.test(proj.trim());
-  const isZip = file && /\.zip$/i.test(file.name);
-  const go = async () => {
-    setBad(""); setOk(""); setStage("sending"); setPct(0);
-    try {
-      const up = await putFile(file, setPct);
-      setStage("extracting");
-      const r = await post(`/api/upload/${up.id}/extract`, { project: proj.trim(), ...(isZip && pw ? { password: pw } : {}) });
-      setPw("");
-      const job = await follow(r.id);
-      if (job.status === "done") {
-        const res = job.result || {};
-        setStage("done"); setFile(null);
-        setOk(t("upload.done", { files: res.files, mb: ((res.bytes || 0) / 1048576).toFixed(1) }) + " " + t("upload.named", { name: res.project || proj }));
-        onDone();
-      } else {
-        setStage(""); setBad(job.error ? errText(job.error) : t("upload.failed"));
-      }
-    } catch (e) { setStage(""); setBad(e.message); }
-  };
-  // The bundled sample project: the server prepares it as a pending upload, then it goes through the
-  // same extract step as a file of your own (a first try needs no archive at hand).
-  const useSample = async () => {
-    setBad(""); setOk(""); setStage("extracting");
-    try {
-      const up = await post("/api/upload/sample", {});
-      const r = await post(`/api/upload/${up.id}/extract`, { project: "Sample app" });
-      const job = await follow(r.id);
-      if (job.status === "done") {
-        const res = job.result || {};
-        setStage("done"); setFile(null);
-        setOk(t("upload.done", { files: res.files, mb: ((res.bytes || 0) / 1048576).toFixed(1) }) + " " + t("upload.named", { name: res.project || "Sample app" }));
-        onDone();
-      } else {
-        setStage(""); setBad(job.error ? errText(job.error) : t("upload.failed"));
-      }
-    } catch (e) { setStage(""); setBad(e.message); }
-  };
-  const drop = e => { e.preventDefault(); setOver(false); if (!off) pick(e.dataTransfer.files[0]); };
-  return html`<section class="learn upload">
-    <h3>${t("upload.title")}</h3>
-    <p class="small mut">${t("upload.hint")}</p>
-    <label class=${"dropzone" + (off ? "" : " live") + (over ? " over" : "")} aria-disabled=${off ? "true" : "false"}
-      onDragOver=${e => { e.preventDefault(); if (!off) setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${drop}>
-      <input type="file" hidden disabled=${off} accept=".zip,.tgz,.tar.gz,application/zip,application/gzip"
-        onChange=${e => pick(e.target.files[0])} />
-      <span class="dzicon"><${Icon} name="upload" /></span>
-      <span>${file ? html`<b class="mono">${file.name}</b> · ${(file.size / 1048576).toFixed(1)} MB` : t("upload.drop")}</span>
-      <span class="small mut mono">.tar.gz · .tgz · .zip · ≤ ${d.upload_max_mb} MB</span>
-    </label>
-    ${file && !busy && html`<label class="small">${t("upload.project")}
-      <input class="pwfield" autocomplete="off" spellcheck="false" maxlength="80" value=${proj} onInput=${e => setProj(e.target.value)} /></label>
-      <p class="small mut">${t("upload.project_hint")}</p>
-      ${proj && !projOk && html`<p class="small c-warn">${t("error.project_name_invalid")}</p>`}`}
-    ${isZip && !busy && html`<label class="small">${t("upload.password")}
-      <input type="password" class="pwfield" autocomplete="off" value=${pw} onInput=${e => setPw(e.target.value)} /></label>
-      <p class="small mut">${t("upload.password_hint")}</p>`}
-    ${blocked && html`<p class="small c-warn">${blocked}</p>`}
-    ${stage === "sending" && html`<p class="small"><progress max="1" value=${pct}></progress> ${t("upload.sending", { pct: Math.round(pct * 100) })}</p>`}
-    ${stage === "extracting" && html`<p class="small">${t("upload.extracting")}</p>`}
-    ${ok && html`<p class="small c-ok">${ok} <a href="#/">${t("report.back")} →</a></p>`}
-    ${bad && html`<p class="small c-bad">${bad}</p>`}
-    <button class="btn primary" disabled=${off || !file || !projOk} onClick=${go}><${Icon} name="upload" /> ${t("upload.btn")}</button>
-    <button class="btn" disabled=${off} onClick=${useSample}>${t("upload.sample_btn")}</button>
-    <p class="small mut">${t("upload.sample_hint")}</p>
   </section>`;
 }
 
@@ -591,18 +433,20 @@ export function Settings() {
   if (err && !d) return html`<p class="c-bad">${err}</p>`;
   if (!d) return html`<p class="mut">…</p>`;
   const ro = !d.can_edit;
+  const enabledModels = (d.enabled_models || []).filter(m => m.kind !== "mock").length;
   return html`<div class="settings">
-    <p><a href="#/">← ${t("report.back")}</a></p>
-    <h2>${t("settings.title")}</h2>
+    <${PageHero} eyebrow=${t("settings.title")} title=${t("settings.hero_title")} lede=${t("settings.hero_lede")}
+      body=${html`<ul class="tips">${[t("settings.tip1"), t("settings.tip2"), t("settings.tip3"), t("settings.tip4")].map(x => html`<li>${x}</li>`)}</ul>`}
+      term=${{ title: "~/codecome-web — config", cmd: "cat config/providers.json",
+        lines: [[t("settings.term_providers", { n: (d.providers || []).length }), "cmd"],
+                [t("settings.term_models", { n: enabledModels }), "tc-blue"],
+                [t("settings.term_active", { name: profileName(d.default_profile) }), "tc-green"]] }} />
     ${ro && html`<div class="banner">${t("settings.readonly")}</div>`}
 
     ${d.can_edit && html`<${ProvidersCard} d=${d} onDone=${load} />`}
     ${d.can_edit && html`<${ProfilesCard} d=${d} onDone=${load} />`}
 
-    <div class="setrow two">
-      <${ArchiveCard} d=${d} onDone=${load} />
-      <${UploadCard} d=${d} onDone=${load} />
-    </div>
+    <p class="small mut">${t("settings.moved")} <a href="#/archive">${t("tab.archive")}</a> · <a href="#/">${t("report.back")}</a></p>
 
     <p class="small mut">${t("about.version", { version: d.version })}</p>
 

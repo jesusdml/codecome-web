@@ -61,8 +61,14 @@ const kb = n => n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
 
 export function Report() {
   const { data: d, error } = usePoll(() => api("/api/report"), 15000);
-  if (error && !d) return html`<p class="c-bad">${errText(error.detail) || error.message}</p>
-    <p><a href="#/">${t("report.back")}</a></p>`;
+  if (error && !d) {
+    // No report yet is the normal state before Phase 6: same header as every page, not a bare error line.
+    if ((error.detail || {}).code === "doc_not_found")
+      return html`<${PageHero} eyebrow=${t("report.title")} title=${t("report.none_title")} lede=${errText(error.detail)}
+        term=${{ title: "~/codecome — reports", cmd: "ls itemdb/reports/", lines: [[t("report.none_term"), "tc-dim"]] }} />`;
+    return html`<p class="c-bad">${errText(error.detail) || error.message}</p>
+      <p><a href="#/">${t("report.back")}</a></p>`;
+  }
   if (!d) return html`<p class="mut">…</p>`;
   const when = new Date(d.mtime * 1000).toLocaleString();
   return html`<article class="report">

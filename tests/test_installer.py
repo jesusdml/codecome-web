@@ -142,3 +142,22 @@ def test_installer_reports_progress_of_codecomes_silent_codeql_download():
     text = (ROOT / "install.sh").read_text()
     assert "tmp/codecome-codeql-*/*.zip" in text and "CodeQL download:" in text
     assert 'wait "$mpid" || rc=$?' in text  # the failure of `make venv` must still stop the install
+
+
+def test_installer_asks_before_codecomes_codeql_download():
+    # ~400 MB, silent and slow on a poor link (seen for real 2026-11-30): asked first, own flag
+    # under --yes, and CodeCome's Makefile skips it with CODEQL=0 when declined.
+    text = (ROOT / "install.sh").read_text()
+    assert "--install-codeql" in text and 'confirm "Download CodeQL now?"' in text
+    assert "codeql_env=(CODEQL=0)" in text and 'env "${codeql_env[@]}" make venv' in text
+
+
+def test_certificate_covers_every_address_of_the_host():
+    # VirtualBox: the default route is the NAT address, the browser uses the host-only one.
+    inst = (ROOT / "install.sh").read_text()
+    assert "ip -4 -o addr show scope global" in inst and "lo$|docker" in inst
+    assert 'FIRST_IP=${IP%% *}' in inst and "0.0.0.0" in inst
+    tls = (ROOT / "deploy" / "tls-setup.sh").read_text()
+    assert "for a in $IP; do" in tls and "does not cover" in tls  # a new address needs a new CA: said plainly
+    # decided by openssl verify (a CA may allow single addresses or a whole subnet: seen for real 2026-11-30)
+    assert "openssl verify -CAfile ca.crt server.crt.new" in tls and "CA_TEXT" not in tls

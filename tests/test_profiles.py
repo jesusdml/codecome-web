@@ -402,3 +402,20 @@ def test_mock_model_is_the_id_opencodes_test_provider_defines(tmp_path):
     pr = Profiles(tmp_path / "profiles.json", Settings(tmp_path / "settings.json"), providers=prov)
     assert pr.env("mock", "phase-1")["CODECOME_MODEL"] == "test/mockmodel"
     assert pr.env("mock", "phase-2", model="mock/mock")["CODECOME_MODEL"] == "test/mockmodel"
+
+
+def test_add_profile_dialog_never_edits_an_existing_one(c):
+    # User, 2026-12-01: "Add profile" is now a full dialog; typing a taken name must not edit that profile.
+    r = c.put("/api/settings/profiles/mock", json={"create": True, "enabled": False})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "profile_exists"
+    assert next(p for p in c.get("/api/settings").json()["profiles"] if p["name"] == "mock")["enabled"] is True
+    r = c.put("/api/settings/profiles/Brand New one", json={"create": True})
+    assert r.status_code == 201 and any(p["name"] == "Brand New one" for p in r.json()["profiles"])
+
+
+def test_rename_accepts_the_same_length_as_a_name(c):
+    long = "A profile name that is longer than 24 chars"
+    r = c.put("/api/settings/profiles/newbie", json={"create": True})
+    assert r.status_code == 201
+    r = c.put("/api/settings/profiles/newbie", json={"new_name": long})
+    assert r.status_code == 201 and any(p["name"] == long for p in r.json()["profiles"])

@@ -13,6 +13,8 @@ import { Dashboard } from "/static/js/components/Charts.js";
 import { AssumeDialog } from "/static/js/components/AssumeDialog.js";
 import { EmergencyStop } from "/static/js/components/EmergencyStop.js";
 import { PhaseEndNotice } from "/static/js/components/PhaseEndNotice.js";
+import { AuditDialog, loadSample } from "/static/js/components/AuditActions.js";
+import { Term } from "/static/js/components/PageHero.js";
 
 // Naming the next phase in the phase-end notice's text only exists for the straight 1->2->3
 // chain: phase 3's next step is the 4·5 matrix (finding-scoped, no single phase to name) and
@@ -109,6 +111,8 @@ function Actions({ p, primary }) {
     ${L.allowed
       ? html`<button class=${"btn" + (primary ? " primary" : "")} onClick=${() => launch("phase-" + p.key, null, p.key, done, setMsg)}><${Icon} name="play" /> ${label}</button>`
       : html`<${Blocked} reasons=${L.reasons} />`}
+    ${(L.allowed || (p.last_run && p.last_run.status === "running")) && html` <${EmergencyStop}
+      job=${p.last_run && p.last_run.status === "running" ? p.last_run.job : null} />`}
     ${p.key === "6" && p.artifacts && p.artifacts.found > 0 && html` <a class="btn" href="#/report"><${Icon} name="file" /> ${t("report.open")}</a>`}
     ${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued") &&
       html` <a class="small" href=${"#/job/" + p.last_run.job}>${t("card.view_job")} ›</a>`}
@@ -133,7 +137,7 @@ function Card({ p, primary }) {
       ${statusChip(p.status)}</header>
     <${PhaseEndNotice} p=${p} title=${title(p.key)} isLast=${p.key === "6"}
       nextTitle=${NEXT_SIMPLE[p.key] && title(NEXT_SIMPLE[p.key])} />
-    ${p.last_run && p.last_run.status === "running" && html`<${LiveLine} run=${p.last_run} />`}
+    ${p.last_run && p.last_run.status === "running" && html`<${LiveLine} run=${p.last_run} showStop=${false} />`}
     <${Field} k="does">${t(`phase.${p.key}.does`)}</${Field}>
     <${Field} k="scope">${t("card.scope." + p.scope.kind)}</${Field}>
     <${Field} k="needs">${t(`phase.${p.key}.needs`)}</${Field}>
@@ -181,7 +185,10 @@ const SEV = { CRITICAL: "bad", HIGH: "warn", MEDIUM: "info", LOW: "mut", INFO: "
 
 function Matrix({ rows, p4, p5, active }) {
   const live = rows.filter(r => !r.discarded), gone = rows.filter(r => r.discarded);
+  // Fixed column widths (user, 2026-12-01): buttons, the stop and "another job…" come and go per row,
+  // and with automatic widths every change shifted the whole table.
   const table = rs => html`<table class="matrix">
+    <colgroup><col /><col class="c-sev" /><col class="c-state" /><col class="c-p4" /><col class="c-p5" /></colgroup>
     <tr><th>${t("matrix.finding")}</th><th>${t("matrix.severity")}</th><th>${t("matrix.status")}</th><th>${t("matrix.p4")}<br /><${ModelPick} phase="4" /></th><th>${t("matrix.p5")}<br /><${ModelPick} phase="5" /></th></tr>
     ${rs.map(r => html`<tr>
       <td><a href=${"#/finding/" + r.id}>${r.id}</a> <span class="mut">${r.title}</span></td>
@@ -253,8 +260,36 @@ function NextBanner({ next, inline }) {
   </div>`;
 }
 
+// No audit yet (src/ empty): the header itself is the first step, where a newcomer lands (user,
+// 2026-12-01), not a card in Settings. Upload opens a dialog; the sample project loads right away.
+function StartHero({ st, onDone }) {
+  const [dlg, setDlg] = useState(false), [busy, setBusy] = useState(false), [bad, setBad] = useState("");
+  const sample = async () => {
+    setBad(""); setBusy(true);
+    try { await loadSample(); onDone(); } catch (e) { setBad(e.message); }
+    setBusy(false);
+  };
+  return html`<section class="hero">
+    <div>
+      <span class="eyebrow">${t("start.eyebrow")}</span>
+      <h1>${t("start.title")}</h1>
+      <p class="lede">${t("start.lede")}</p>
+      ${st.can_edit ? html`<div class="heroactions">
+        <button class="btn primary" disabled=${busy} onClick=${() => setDlg(true)}><${Icon} name="upload" /> ${t("upload.title")}</button>
+        <button class="btn ondark" disabled=${busy} onClick=${sample}><${Icon} name="box" /> ${t("upload.sample_btn")}</button>
+      </div>
+      ${busy && html`<p class="small">${t("upload.extracting")}</p>`}
+      ${bad && html`<p class="small c-bad">${bad}</p>`}`
+      : html`<p class="small">${t("upload.admin_only")}</p>`}
+    </div>
+    <${Term} title="~/codecome" cmd="ls src/" lines=${[[t("start.term_empty"), "tc-dim"]]} />
+    ${dlg && html`<${AuditDialog} kind="upload" d=${st} onClose=${done => { setDlg(false); if (done) onDone(); }} />`}
+  </section>`;
+}
+
 export function Journey() {
-  const { data: d, error } = usePoll(async () => {
+  const { data: st, reload: reloadSt } = usePoll(() => api("/api/settings"), 5000);  // is there an audit at all?
+  const { data: d, error, reload } = usePoll(async () => {
     const r = await api("/api/audit");
     setProfiles({ default_profile: r.profiles.default, profiles: r.profiles.list, models: r.profiles.models });
     return r;
@@ -264,9 +299,9 @@ export function Journey() {
   const by = Object.fromEntries(d.phases.map(p => [p.key, p]));
   const primaryKey = d.next.code === "launch_phase" ? d.next.params.phase : null;
   return html`<div class="journey">
-    <${Hero} d=${d} />
+    ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} />` : html`<${Hero} d=${d} />`}
     <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
-    <${Dashboard} matrix=${d.matrix} />
+    ${!(st && st.src_empty) && html`<${Dashboard} matrix=${d.matrix} />`}
     <div class="ladder">
       ${["1", "2", "3"].map(k => html`<${Card} p=${by[k]} primary=${k === primaryKey} />`)}
       <${Matrix} rows=${d.matrix} p4=${by["4"]} p5=${by["5"]} active=${d.active} />

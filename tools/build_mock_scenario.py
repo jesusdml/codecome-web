@@ -243,18 +243,29 @@ VULNS = [
          severity="HIGH", category="SQL injection", cwe="CWE-89", entry="GET /user?name=",
          source="query string parameter 'name'", sink="sqlite3 execute() with string formatting",
          asset="users table (names and secrets)", line="rows = DB.execute(\"SELECT id, name FROM users WHERE name = '%s'\" % name)",
-         attack="name=' OR '1'='1", impact="Read every row of the users table, including the secrets."),
+         attack="name=' OR '1'='1", impact="Read every row of the users table, including the secrets.",
+         response="[(1, 'alice'), (2, 'bob')]"),
     dict(id="CC-0002", slug="os-command-injection-ping", title="OS command injection in /ping via the host parameter",
          severity="CRITICAL", category="OS command injection", cwe="CWE-78", entry="GET /ping?host=",
          source="query string parameter 'host'", sink="subprocess.run(..., shell=True)",
          asset="the host running the service", line="result = subprocess.run(\"ping -c 1 \" + host, shell=True, capture_output=True, text=True)",
-         attack="host=127.0.0.1;id", impact="Run arbitrary commands with the privileges of the service."),
+         attack="host=127.0.0.1;id", impact="Run arbitrary commands with the privileges of the service.",
+         response="PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.\nuid=1000(app) gid=1000(app) groups=1000(app)"),
     dict(id="CC-0003", slug="path-traversal-file-name", title="Path traversal in /file via the name parameter",
          severity="MEDIUM", category="Path traversal", cwe="CWE-22", entry="GET /file?name=",
          source="query string parameter 'name'", sink="open(os.path.join(PUBLIC_DIR, name))",
          asset="files readable by the service account", line="with open(os.path.join(PUBLIC_DIR, name)) as handle:",
-         attack="name=../app.py", impact="Read any file the service account can read."),
+         attack="name=../app.py", impact="Read any file the service account can read.",
+         response="import os\nimport sqlite3\nimport subprocess\n..."),
 ]
+
+
+# Where each flaw really sits in the sample app (config/mock/sample-src/app.py), read from the file itself so
+# it can never drift: CodeCome's report takes its code excerpt from the "file:line" in "Affected code"
+# (without one it showed lines 1-15, the licence header and imports; user, 2026-12-01).
+SAMPLE_APP = Path(__file__).resolve().parent.parent / "config" / "mock" / "sample-src" / "app.py"
+_APP_LINES = SAMPLE_APP.read_text(encoding="utf-8").splitlines()
+LINE = {v["id"]: next(i for i, l in enumerate(_APP_LINES, 1) if v["line"] in l) for v in VULNS}
 
 
 # CVSS v4 data and a fix for each finding. The scores sit inside the band CodeCome requires for the stated severity
@@ -355,7 +366,7 @@ Small standard-library Python web service; the route is reachable by any unauthe
 
 # Affected code
 
-`src/app.py`, `Handler.do_GET`:
+`src/app.py:{LINE[v['id']]}`, `Handler.do_GET`:
 
     {v['line']}
 
@@ -436,34 +447,46 @@ phase_3 = [
 ]
 
 
-# Phase 4 validates ONE finding. The prompt carries the id through a placeholder substitution and also contains example
-# ids, so the mock cannot tell which finding was requested: this scenario always validates CC-0001.
+# Phase 4 validates ONE finding, named in the prompt's "## Assigned finding" section (CodeCome replaces its
+# placeholder there; the example ids live in another section). One script per finding: tools/mock_llm.py
+# reads that section and plays the matching one, CC-0001's when it cannot tell (user, 2026-12-01).
+def _request(v):
+    return f"{v['entry']}{v['attack'].split('=', 1)[1]} HTTP/1.1\nHost: sandbox\n"
+
+
+def phase_4_for(v):
+    path = FINDING_PATHS[VULNS.index(v)]
+    evid = f"itemdb/evidence/{v['id']}"
+    return [
+        U(26000), S(8),
+        T(f"I will validate {v['id']}: read the finding, the code and the validation skill first."),
+        R("AGENTS.md"), R(path), R("src/app.py"), R(".opencode/skills/exploit-validation/SKILL.md"),
+        U(31000), S(5),
+        T("Reproducing the issue against the sandboxed service and recording the evidence."),
+        {"type": "tool_call", "id": _id(), "name": "bash",
+         "arguments": {"command": "echo 'mock reproduction step (nothing is executed against the target)'", "description": "Mock reproduction"}},
+        W(f"{evid}/README.md", f"# Evidence for {v['id']}\n\n# Summary\n\nMock evidence written by the test LLM; it was not produced by a real run.\n\n"
+                               "# Validation method\n\n- HTTP exploit\n"),
+        W(f"{evid}/request.txt", _request(v)),
+        W(f"{evid}/response.txt", f"HTTP/1.0 200 OK\n\n{v['response']}\n"),
+        W(path, finding_md(v, validated=True)),
+        W(f"runs/phase-4-{v['id']}-summary-2026-11-24-000005.md", summary_md(
+            f"Phase 4: validation of {v['id']} (mock run).", f"- {path}\n- src/app.py",
+            f"- {evid}/README.md\n- {evid}/request.txt\n- {evid}/response.txt")),
+        U(34000), S(3),
+        T("Evidence is in place. Confirming the finding with the official tool."),
+        {"type": "tool_call", "id": _id(), "name": "bash",
+         "arguments": {"command": f"python3 tools/move-finding.py {v['id']} CONFIRMED", "description": "Move the finding to CONFIRMED"}},
+        U(34500),
+        T(f"Phase 4 is complete: {v['id']} is CONFIRMED."),
+        DONE,
+    ]
+
+
+PHASE_4 = {v["id"]: phase_4_for(v) for v in VULNS}
 V0 = VULNS[0]
 EVID = f"itemdb/evidence/{V0['id']}"
-phase_4 = [
-    U(26000), S(8),
-    T(f"I will validate {V0['id']}: read the finding, the code and the validation skill first."),
-    R("AGENTS.md"), R(FINDING_PATHS[0]), R("src/app.py"), R(".opencode/skills/exploit-validation/SKILL.md"),
-    U(31000), S(5),
-    T("Reproducing the issue against the sandboxed service and recording the evidence."),
-    {"type": "tool_call", "id": _id(), "name": "bash",
-     "arguments": {"command": "echo 'mock reproduction step (nothing is executed against the target)'", "description": "Mock reproduction"}},
-    W(f"{EVID}/README.md", f"# Evidence for {V0['id']}\n\n# Summary\n\nMock evidence written by the test LLM; it was not produced by a real run.\n\n"
-                           "# Validation method\n\n- HTTP exploit\n"),
-    W(f"{EVID}/request.txt", f"GET /user?name={V0['attack'].split('=', 1)[1]} HTTP/1.1\nHost: sandbox\n"),
-    W(f"{EVID}/response.txt", "HTTP/1.0 200 OK\n\n[(1, 'alice'), (2, 'bob')]\n"),
-    W(FINDING_PATHS[0], finding_md(V0, validated=True)),
-    W(f"runs/phase-4-{V0['id']}-summary-2026-11-24-000005.md", summary_md(
-        f"Phase 4: validation of {V0['id']} (mock run).", f"- {FINDING_PATHS[0]}\n- src/app.py",
-        f"- {EVID}/README.md\n- {EVID}/request.txt\n- {EVID}/response.txt")),
-    U(34000), S(3),
-    T("Evidence is in place. Confirming the finding with the official tool."),
-    {"type": "tool_call", "id": _id(), "name": "bash",
-     "arguments": {"command": f"python3 tools/move-finding.py {V0['id']} CONFIRMED", "description": "Move the finding to CONFIRMED"}},
-    U(34500),
-    T(f"Phase 4 is complete: {V0['id']} is CONFIRMED."),
-    DONE,
-]
+phase_4 = PHASE_4[V0["id"]]  # the fallback, and what the older tests look at
 
 
 def exploited_md(v):
@@ -507,51 +530,73 @@ Network access to the service. No authentication, no special state.
 
 # Recording
 
-Mock run: no terminal recording was produced.
+`itemdb/evidence/{v['id']}/exploits/recordings/exploit.cast` (mock recording: a simulated terminal session,
+nothing was executed against the target).
 """
     return text.replace("\n# Remediation idea", extra + "\n# Remediation idea", 1)
 
 
+def cast_for(v):
+    """A short asciicast v2 of the proof of concept, so the report and the finding page have something to
+    play. Clearly simulated: the title and the first line say so, and nothing is ever run."""
+    url = "http://127.0.0.1:8000" + v["entry"].split()[1] + v["attack"].split("=", 1)[1]
+    head = {"version": 2, "width": 100, "height": 24, "title": f"{v['id']} proof of concept (mock recording)"}
+    # A few meaningful events, like a real terminal flush: the report shows ONE frame per event (one per
+    # typed character made 50+ one-letter "steps"; user, 2026-12-01).
+    out = [[0.3, "o", "# mock recording: simulated session, nothing was executed\r\n"],
+           [1.0, "o", f"$ curl -s '{url}'\r\n"],
+           [2.2, "o", "\r\n".join(v["response"].splitlines()) + "\r\n"]]
+    return "\n".join(json.dumps(x, ensure_ascii=False) for x in [head, *out]) + "\n"
+
+
+def phase_5_for(v):
+    confirmed = FINDING_PATHS[VULNS.index(v)].replace("/PENDING/", "/CONFIRMED/")
+    evid = f"itemdb/evidence/{v['id']}"
+    xdir = f"{evid}/exploits"
+    return [
+        U(28000), S(8),
+        T(f"I will develop a proof of concept for {v['id']}, which Phase 4 confirmed."),
+        R("AGENTS.md"), R(confirmed), R(f"{evid}/README.md"), R("src/app.py"),
+        R("templates/exploit-readme.md"), R(".opencode/skills/exploit-development/SKILL.md"),
+        U(33000), S(5),
+        T("The issue is reproducible with a single request. Documenting the proof of concept and updating the finding."),
+        {"type": "tool_call", "id": _id(), "name": "bash",
+         "arguments": {"command": "echo 'mock proof of concept step (nothing is executed against the target)'", "description": "Mock PoC step"}},
+        W(f"{xdir}/README.md", f"# Exploit for {v['id']}\n\n# Summary\n\nMock artifact written by the test LLM; it was not produced by a real run.\n\n"
+                               f"# Proof of concept\n\nOne HTTP request: `{_request(v).splitlines()[0].removesuffix(' HTTP/1.1')}`.\n"),
+        W(f"{xdir}/poc-request.txt", _request(v)),
+        W(f"{xdir}/recordings/exploit.cast", cast_for(v)),
+        W(confirmed, exploited_md(v)),
+        W(f"runs/phase-5-{v['id']}-summary-2026-11-24-000006.md", summary_md(
+            f"Phase 5: exploit development for {v['id']} (mock run).", f"- {confirmed}\n- src/app.py",
+            f"- {xdir}/README.md\n- {xdir}/poc-request.txt\n- {xdir}/recordings/exploit.cast")),
+        U(35000), S(3),
+        T("Artifacts are in place. Marking the finding as exploited with the official tool."),
+        {"type": "tool_call", "id": _id(), "name": "bash",
+         "arguments": {"command": f"python3 tools/move-finding.py {v['id']} EXPLOITED", "description": "Move the finding to EXPLOITED"}},
+        U(35500),
+        T(f"Phase 5 is complete: {v['id']} is EXPLOITED."),
+        DONE,
+    ]
+
+
+PHASE_5 = {v["id"]: phase_5_for(v) for v in VULNS}
 CONFIRMED_PATH = FINDING_PATHS[0].replace("/PENDING/", "/CONFIRMED/")
 XDIR = f"{EVID}/exploits"
-phase_5 = [
-    U(28000), S(8),
-    T(f"I will develop a proof of concept for {V0['id']}, which Phase 4 confirmed."),
-    R("AGENTS.md"), R(CONFIRMED_PATH), R(f"{EVID}/README.md"), R("src/app.py"),
-    R("templates/exploit-readme.md"), R(".opencode/skills/exploit-development/SKILL.md"),
-    U(33000), S(5),
-    T("The issue is reproducible with a single request. Documenting the proof of concept and updating the finding."),
-    {"type": "tool_call", "id": _id(), "name": "bash",
-     "arguments": {"command": "echo 'mock proof of concept step (nothing is executed against the target)'", "description": "Mock PoC step"}},
-    W(f"{XDIR}/README.md", f"# Exploit for {V0['id']}\n\n# Summary\n\nMock artifact written by the test LLM; it was not produced by a real run.\n\n"
-                           f"# Proof of concept\n\nOne HTTP request: `GET /user?name={V0['attack'].split('=', 1)[1]}`.\n"),
-    W(f"{XDIR}/poc-request.txt", f"GET /user?name={V0['attack'].split('=', 1)[1]} HTTP/1.1\nHost: sandbox\n"),
-    W(CONFIRMED_PATH, exploited_md(V0)),
-    W(f"runs/phase-5-{V0['id']}-summary-2026-11-24-000006.md", summary_md(
-        f"Phase 5: exploit development for {V0['id']} (mock run).", f"- {CONFIRMED_PATH}\n- src/app.py",
-        f"- {XDIR}/README.md\n- {XDIR}/poc-request.txt")),
-    U(35000), S(3),
-    T("Artifacts are in place. Marking the finding as exploited with the official tool."),
-    {"type": "tool_call", "id": _id(), "name": "bash",
-     "arguments": {"command": f"python3 tools/move-finding.py {V0['id']} EXPLOITED", "description": "Move the finding to EXPLOITED"}},
-    U(35500),
-    T(f"Phase 5 is complete: {V0['id']} is EXPLOITED."),
-    DONE,
-]
+phase_5 = PHASE_5[V0["id"]]
 
 
 # Phase 6: the report is rendered by CodeCome's own tool from the findings on disk, so nothing in it is scripted by us.
-EXPLOITED_PATH = FINDING_PATHS[0].replace("/PENDING/", "/EXPLOITED/")
 phase_6 = [
     U(20000), S(6),
     T("I will read the report template and the findings that reached CONFIRMED or EXPLOITED."),
-    R("AGENTS.md"), R("templates/report.md"), R(EXPLOITED_PATH),
+    R("AGENTS.md"), R("templates/report.md"),  # no fixed finding: render-report.py reads whichever got there
     U(26000), S(3),
     T("Rendering the report with the official tool."),
     {"type": "tool_call", "id": _id(), "name": "bash",
      "arguments": {"command": "python3 tools/render-report.py", "description": "Render the report from the findings"}},
     W("runs/phase-6-summary-2026-11-24-000007.md", summary_md(
-        "Phase 6: reporting (mock run).", f"- templates/report.md\n- {EXPLOITED_PATH}", "- itemdb/reports/report.md")),
+        "Phase 6: reporting (mock run).", "- templates/report.md\n- itemdb/findings/CONFIRMED/\n- itemdb/findings/EXPLOITED/", "- itemdb/reports/report.md")),
     U(27000),
     T("Phase 6 is complete: the report was rendered from the findings."),
     DONE,
@@ -569,8 +614,12 @@ SCENARIOS = {
 }
 
 
+PER_FINDING = {"codecome phase 4: finding validation": PHASE_4, "codecome phase 5: exploit development": PHASE_5}
+
+
 def build() -> dict:
-    return {"scenarios": [{"match": m, "script": s} for m, s in SCENARIOS.items()],
+    return {"scenarios": [{"match": m, "script": s, **({"per_finding": PER_FINDING[m]} if m in PER_FINDING else {})}
+                          for m, s in SCENARIOS.items()],
             "default": [T("No mock scenario is written for this phase yet."), DONE]}
 
 

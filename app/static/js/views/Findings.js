@@ -9,6 +9,7 @@ import { STATUSES, chip } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { Markdown } from "/static/js/views/Report.js";
 import { CastPlayer } from "/static/js/components/CastPlayer.js";
+import { CastFrames } from "/static/js/components/CastFrames.js";
 
 // Read-only views: phases (also 4 and 5) are launched only from the Journey.
 let current = "ALL"; // remembered when coming back from a finding; "ALL" = no filter
@@ -53,7 +54,9 @@ export function Finding({ id }) {
   if (error) return html`<p class="c-bad">${error.message}</p>`;
   if (!f) return null;
   return html`
-    <${PageHero} eyebrow=${f.id} title=${f.title} extraBack=${html` <span class="mut">·</span> <a href="#/findings">${t("finding.back")}</a>`}
+    <${PageHero} cls="noprint" eyebrow=${f.id} title=${f.title} extraBack=${html` <span class="mut">·</span> <a href="#/findings">${t("finding.back")}</a>`}
+      actions=${html`<button class="btn primary" onClick=${() => window.print()}><${Icon} name="download" /> ${t("report.pdf")}</button>
+        <a class="btn ondark" href=${`/api/findings/${encodeURIComponent(f.id)}/finding.md`} download><${Icon} name="download" /> ${t("report.md")}</a>`}
       lede=${html`${fchip(f.status)} ${schip(f.severity)} <span>${t("findings.col.confidence")}: ${f.confidence || "—"} · ${f.category || ""}</span>`}
       term=${{ title: "~/codecome — itemdb", cmd: `cat itemdb/findings/${f.status}/${f.id}…`,
         lines: [["status:", "tc-dim", f.status, FS_TC[f.status]], ["severity:", "tc-dim", f.severity || "—"],
@@ -61,8 +64,13 @@ export function Finding({ id }) {
     ${Object.entries(f.marks || {}).map(([ph, m]) => html`<div class="assumebox">
       <b><${Icon} name="warn" /> ${t("report.assumed")}</b> · ${t(`phase.${ph}.title`)} · <span class="mut">${t("matrix.assumed_by", { who: m.by, when: new Date(m.at * 1000).toLocaleString() })}</span>
       <div class="why">${m.reason}</div></div>`)}
+    <div class="printonly printhead">
+      <h1>${f.id} · ${f.title}</h1>
+      <p>${f.status} · ${f.severity || "—"} · ${t("findings.col.confidence")}: ${f.confidence || "—"}${f.category ? " · " + f.category : ""}</p>
+    </div>
     <p class="small mut">${t("report.untrusted")}</p>
-    ${f.has_cast && html`<${CastPlayer} id=${f.id} />`}
+    ${f.has_cast && html`<div class="noprint"><${CastPlayer} id=${f.id} /></div>
+      <div class="printonly"><${CastFrames} id=${f.id} /></div>`}
     ${f.has_recording && (f.has_cast
       ? html`<details class="small"><summary>${t("cast.gif")}</summary><figure class="rec"><img src=${`/api/findings/${f.id}/recording.gif`} alt=${t("report.recording", { id: f.id })} loading="lazy" /></figure></details>`
       : html`<figure class="rec"><img src=${`/api/findings/${f.id}/recording.gif`} alt=${t("report.recording", { id: f.id })} loading="lazy" />

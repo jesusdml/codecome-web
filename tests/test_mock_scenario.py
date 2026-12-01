@@ -198,7 +198,8 @@ def test_phase5_never_runs_anything_against_a_target():
     # The "exploit" is documentation only; every bash step in the scenarios is an echo or an official CodeCome tool.
     allowed = ("echo ", "python3 tools/move-finding.py", "python3 tools/check-frontmatter.py", "python3 tools/render-report.py",
                "rtk python3 tools/codecome.py")
-    for name, script in b.SCENARIOS.items():
+    scripts = list(b.SCENARIOS.items()) + [(f"4 {k}", v) for k, v in b.PHASE_4.items()] + [(f"5 {k}", v) for k, v in b.PHASE_5.items()]
+    for name, script in scripts:
         for a in script:
             if a.get("type") == "tool_call" and a["name"] == "bash":
                 assert a["arguments"]["command"].startswith(allowed), (name, a["arguments"]["command"])
@@ -217,3 +218,75 @@ def test_every_phase_has_a_distinct_title_and_the_set_is_complete():
     assert len(titles) == 8 and len(set(titles)) == 8  # 1a 1b 1c 2 3 4 5 6
     for k in titles:
         assert [x for x in titles if x in k] == [k]
+
+
+def _phase_prompt(title, fid):
+    # The shape CodeCome sends (prompts/phase-4-validate.md): example ids first, the assigned one after.
+    return (f"# CodeCome {title}\n\nReplace FINDING_PATH_OR_ID.\n\nExamples:\n\n    CC-0001\n    "
+            f"itemdb/findings/PENDING/CC-0001-missing-owner-check.md\n\n## Assigned finding\n\n    {fid}\n\n## Required reading\n")
+
+
+@pytest.mark.parametrize("phase", ["Phase 4: Finding Validation", "Phase 5: Exploit Development"])
+@pytest.mark.parametrize("fid", ["CC-0001", "CC-0002", "CC-0003"])
+def test_mock_plays_the_script_of_the_assigned_finding(phase, fid, tmp_path):
+    # User, 2026-12-01: Phases 4/5 only worked for CC-0001; launching CC-0002 failed after 4 attempts.
+    path = __import__("pathlib").Path(__file__).resolve().parent.parent / "config" / "mock" / "phase1.json"
+    srv = mock_llm.serve(path, port=0, quiet=True)
+    try:
+        name, turns = srv.pick([{"role": "user", "content": _phase_prompt(phase, fid)}])
+        flat = __import__("json").dumps(turns)
+        assert name.endswith(fid) and f"move-finding.py {fid} " in flat
+        assert all(f"move-finding.py {o} " not in flat for o in ("CC-0001", "CC-0002", "CC-0003") if o != fid)
+    finally:
+        srv.server_close()
+
+
+def test_mock_falls_back_to_cc0001_when_it_cannot_tell():
+    path = __import__("pathlib").Path(__file__).resolve().parent.parent / "config" / "mock" / "phase1.json"
+    srv = mock_llm.serve(path, port=0, quiet=True)
+    try:
+        name, turns = srv.pick([{"role": "user", "content": "# CodeCome Phase 4: Finding Validation\n\nno section here"}])
+        assert "move-finding.py CC-0001 CONFIRMED" in __import__("json").dumps(turns)
+    finally:
+        srv.server_close()
+
+
+@pytest.mark.parametrize("v", b.VULNS, ids=lambda v: v["id"])
+def test_each_findings_scripts_write_its_own_data(v):
+    # Writing CC-0001's text into CC-0002's file would corrupt it: every script uses its own finding.
+    others = [o["id"] for o in b.VULNS if o["id"] != v["id"]]
+    for script in (b.PHASE_4[v["id"]], b.PHASE_5[v["id"]]):
+        w = writes(script)
+        finding = next(c for p, c in w.items() if p.startswith("itemdb/findings/") and v["id"] in p)
+        assert f'id: "{v["id"]}"' in finding and v["title"] in finding and v["cwe"] in finding
+        assert not any(o in p for p in w for o in others)
+        assert all(o not in c for c in w.values() for o in others)
+    assert v["entry"].split()[1].split("?")[0] in writes(b.PHASE_4[v["id"]])[f"itemdb/evidence/{v['id']}/request.txt"]
+
+
+@pytest.mark.parametrize("v", b.VULNS, ids=lambda v: v["id"])
+def test_affected_code_points_at_the_real_line(v):
+    # CodeCome's report takes its excerpt from "file:line" in "Affected code"; without it, lines 1-15.
+    src = b.SAMPLE_APP.read_text(encoding="utf-8").splitlines()
+    assert v["line"] in src[b.LINE[v["id"]] - 1]
+    assert f"`src/app.py:{b.LINE[v['id']]}`" in b.finding_md(v)
+
+
+@pytest.mark.parametrize("v", b.VULNS, ids=lambda v: v["id"])
+def test_phase5_leaves_a_recording_the_web_can_play(v):
+    from app.docs import parse_cast
+    w = writes(b.PHASE_5[v["id"]])
+    cast = w[f"itemdb/evidence/{v['id']}/exploits/recordings/exploit.cast"]
+    d = parse_cast(cast.encode())
+    shown = "".join(e[1] for e in d["events"])
+    assert "mock recording" in d["title"] and "nothing was executed" in shown
+    assert v["response"].splitlines()[-1] in shown
+
+
+@pytest.mark.parametrize("v", b.VULNS, ids=lambda v: v["id"])
+def test_recording_has_a_few_meaningful_frames(v):
+    # The report shows one frame per event: one event per typed character made 50+ one-letter steps.
+    from app.docs import parse_cast
+    d = parse_cast(b.cast_for(v).encode())
+    assert len(d["events"]) <= 4
+    assert any("curl -s" in e[1] for e in d["events"]) and all(len(e[1].strip()) > 1 for e in d["events"])

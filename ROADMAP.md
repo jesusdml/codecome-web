@@ -11,24 +11,25 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
 - **v1.1** — Encrypted archive (GnuPG AES-256) with verification, Archive screen, rescue, code upload
   through a hardened extractor with the new audit's name, empty without archiving, per-audit
   counters, HTTPS with a name-constrained local CA, one-command installer and uninstaller.
+- **v1.2** — Model configuration as a real screen: *Providers* (local/OpenAI-compatible, Anthropic,
+  a built-in mock) with their own models and model discovery, and *profiles* as a free mix of them
+  per phase; API keys **write-only**, no restart; delete archived audits; an archive is a full
+  snapshot (usage and job history) that a rescue restores; Emergency Stop; a "First steps" page; the
+  installer sets up CodeCome itself and opencode on a bare Debian/Ubuntu.
+- **v1.2.1** — Start an audit from the Journey's header, with a sample project; the mock validates and
+  exploits any finding and leaves a (simulated) recording; findings print to PDF and download as
+  Markdown; every page gets a header with practical data; the installer asks before the CodeQL
+  download and covers every address of the host in the certificate.
 
-## v1.2 — Administration
+## Still planned — Administration
 
-- **Admin view** for what today needs a shell:
+- **Admin view** for what still needs a shell:
   - upload the definitive TLS certificate (cert + chain + key): checked (key matches, covers the
     host, not expired) before swapping it in, never locking the admin out;
-  - API keys, **write-only**: sent to the worker through a one-shot secret and stored in its own
-    0600 file; the web only shows "set, ends in …, date" and can never read a key back;
   - web users and administrators, model prices;
-  - **model configuration as a real screen** (add/edit/remove models, profiles and per-phase
-    overrides, including triggering a local Ollama model's own setup step) instead of hand-editing a
-    file over SSH;
-  - a read-only "System" panel with what the installer decided (paths, users, port).
-- **Delete archived audits** from the Archive screen (admin only, typed confirmation, cannot be undone).
+  - trigger a local Ollama model's own setup step (e.g. a tag with a larger context window).
 - **Totals across all audits** for administrators: cost, tokens, cache savings and machine time of
   the current, archived and discarded audits, per project and per month.
-- Fixes: uploading code keeps `codecome.yml`'s owner and permissions; old `http://` links lead to
-  `https://`; models always shown by their catalogue name.
 
 ## v1.3 — From proof to vaccine
 

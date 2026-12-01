@@ -137,7 +137,9 @@
   .substeps .sub { padding:3px 0; font-size:14px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .substeps .dot { width:9px; height:9px; border-radius:50%; background:var(--line); display:inline-block; }
   .substeps .s-done .dot { background:var(--ok); } .substeps .s-running .dot { background:var(--info); } .substeps .s-failed .dot { background:var(--bad); }
-  table.matrix { margin:8px 0; } table.matrix td { vertical-align:middle; }
+  table.matrix { margin:8px 0; table-layout:fixed; width:100%; } table.matrix td { vertical-align:middle; overflow-wrap:anywhere; }
+  table.matrix col.c-sev { width:110px; } table.matrix col.c-state { width:120px; }
+  table.matrix col.c-p4 { width:240px; } table.matrix col.c-p5 { width:270px; }
   details summary { cursor:pointer; color:var(--mut); margin:6px 0; }
   @media (max-width:640px) {
     .field { grid-template-columns:1fr; gap:0; } .substeps { margin-left:0; }
@@ -169,7 +171,7 @@
   svg rect:hover { opacity:.85; }
   @media (max-width:640px) { .charts { grid-template-columns:1fr; } .kpi .v { font-size:22px; } }
   /* "How it works" page */
-  .learnpage .hero { font-size:17px; line-height:1.55; max-width:760px; margin:6px 0 18px; }
+  .learnpage p.hero { font-size:17px; line-height:1.55; max-width:760px; margin:6px 0 18px; }
   section.learn { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin:0 0 16px; }
   section.learn h2 { margin:0 0 4px; font-size:19px; } section.learn .lead { color:var(--mut); margin:0 0 10px; }
   svg.diagram { width:100%; height:auto; display:block; overflow:visible; }
@@ -212,7 +214,9 @@
   .md hr { border:0; border-top:1px solid var(--line); margin:20px 0; }
   figure.rec { margin:12px 0 18px; } figure.rec img { max-width:100%; height:auto; border-radius:8px; border:1px solid var(--line); display:block; }
   figure.rec figcaption { font-size:12.5px; color:var(--mut); margin-top:4px; }
+  .printonly { display:none; }  /* a finding's own header and frames exist only on paper */
   @media print {
+    .printonly { display:block !important; } .printhead h1 { font-size:18pt; margin:0 0 4px; } .printhead p { margin:0 0 10px; }
     header.top, nav.tabs, .activity, .noprint, .banner { display:none !important; }
     body { max-width:none; padding:0; background:#fff; color:#000; font-size:11pt; }
     .md { max-width:none; font-size:11pt; }
@@ -234,8 +238,10 @@
   .liveout { flex-basis:100%; } pre.log.short { max-height:220px; font:12px/1.4 ui-monospace,monospace; margin-top:6px; }
   @media (prefers-reduced-motion: reduce) { .dotlive { animation:none; } }
   /* Emergency Stop */
-  .estop { margin:4px 0; flex-basis:100%; }
-  .estop.compact { margin:0; flex-basis:auto; display:inline-flex; align-items:center; }
+  .estop { display:inline-flex; align-items:center; vertical-align:middle; margin:0; }  /* beside Launch/Repeat */
+  .estop:has(form) { display:flex; margin:6px 0; }  /* the typed challenge needs its own line */
+  .estop.compact { margin:0 0 0 6px; flex-basis:auto; display:inline-flex; align-items:center; }
+  .btn.iconbtn { padding:3px 6px; line-height:1; }  /* the matrix cell's stop: an icon, not a banner */
   .estop-hint { margin-top:2px; max-width:32em; }
   .estop-row { display:inline-flex; align-items:center; gap:8px; }
   .estop-challenge { display:flex; flex-direction:column; gap:6px; max-width:32em; }
@@ -446,6 +452,7 @@
   /* settings: small cards side by side at the end */
   .setrow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; align-items:start; }
   .setrow section.learn { margin:0 0 16px; }
+  .setrow.one { grid-template-columns:minmax(0,680px); }  /* a single card: archive/reset, upload */
   .langbtn:disabled { opacity:.6; cursor:default; }
   @media (max-width:760px) { .setrow { grid-template-columns:1fr; } }
   .settings .langpick, .loginlang .langpick, header.top .langpick { display:inline-block; }
@@ -481,6 +488,8 @@
   .hero .heroback { font-size:13px; margin-bottom:10px; color:var(--t-dim); }
   .hero .heroback a { color:#d6dae2; text-decoration:none; } .hero .heroback a:hover { color:#fff; text-decoration:underline; }
   .hero .heroactions { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+  .hero ul.tips { margin:0 0 6px; padding-left:18px; color:#bcc0c8; font-size:14.5px; line-height:1.5; }
+  .hero ul.tips li { margin:2px 0; } .hero ul.tips li::marker { color:var(--accent, #f0a35e); }
   .hero .heroactions .btn { margin:0; text-decoration:none; }
   .btn.ondark { background:transparent; color:#fff; border-color:rgba(255,255,255,.28); }
   .btn.ondark:hover { border-color:#fff; }

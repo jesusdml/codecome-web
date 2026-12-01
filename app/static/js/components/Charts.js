@@ -33,9 +33,11 @@ function Kpis({ usage, jobs, matrix }) {
 
 function TokensByPhase({ usage }) {
   const rows = usage.groups.filter(g => sumTk(g.tokens) > 0);
-  if (!rows.length) return html`<p class="mut small">${t("dash.no_data")}</p>`;
+  if (!rows.length)  // keep the frame and the title: an empty line next to the other charts looked broken
+    return html`<figure class="chart"><figcaption>${t("dash.tokens_by_phase")}</figcaption>
+      <p class="mut small">${t("dash.no_data")}</p></figure>`;
   const max = Math.max(...rows.map(g => sumTk(g.tokens)));
-  const W = 640, L = 150, R = 70, H = 26, gap = 8, h = rows.length * (H + gap);
+  const W = 640, L = 195, R = 70, H = 26, gap = 8, h = rows.length * (H + gap);
   const x = v => (v / max) * (W - L - R);
   return html`<figure class="chart">
     <figcaption>${t("dash.tokens_by_phase")}</figcaption>
@@ -63,8 +65,13 @@ const JOB_CLS = { done: "ok", failed: "bad", running: "info", queued: "mut", can
 function Timeline({ jobs }) {
   const now = Date.now() / 1000;
   const runs = jobs.filter(j => j.started_at).sort((a, b) => a.started_at - b.started_at);
-  if (!runs.length) return html`<p class="mut small">${t("dash.no_data")}</p>`;
-  const t0 = runs[0].started_at, t1 = Math.max(now, ...runs.map(j => j.finished_at || now));
+  if (!runs.length)  // same as the other charts: frame and title, then "no data"
+    return html`<figure class="chart"><figcaption>${t("dash.timeline")}</figcaption>
+      <p class="mut small">${t("dash.no_data")}</p></figure>`;
+  // The scale ends "now" only while something runs; a finished audit ends at its last job (user,
+  // 2026-12-01: an audit finished days ago was squashed into the left edge of the chart).
+  const live = runs.some(j => !j.finished_at);
+  const t0 = runs[0].started_at, t1 = live ? now : Math.max(...runs.map(j => j.finished_at));
   const lanes = ["1", "2", "3", "4", "5", "6"];
   const W = 640, L = 150, R = 10, H = 20, gap = 8, top = 4, h = top + lanes.length * (H + gap) + 18;
   const x = v => L + ((v - t0) / (t1 - t0 || 1)) * (W - L - R);
@@ -84,9 +91,9 @@ function Timeline({ jobs }) {
             width=${Math.max(b - a, 4)} height=${H} rx="4">
           <title>#${j.id} · ${phaseLabel(j.action.replace(/^phase-/, ""))}${j.finding ? " · " + j.finding : ""} · ${t("jstatus." + j.status)} · ${secs(dur)}</title></rect></a>`;
       })}
-      <line class="now" x1=${x(now)} x2=${x(now)} y1="0" y2=${h - 16} />
+      ${live && html`<line class="now" x1=${x(now)} x2=${x(now)} y1="0" y2=${h - 16} />`}
       <text class="axis" x=${L} y=${h - 2}>${fmt(t0)}</text>
-      <text class="axis" x=${W - R} y=${h - 2} text-anchor="end">${t("dash.now")}</text>
+      <text class="axis" x=${W - R} y=${h - 2} text-anchor="end">${live ? t("dash.now") : fmt(t1)}</text>
     </svg></figure>`;
 }
 
@@ -115,10 +122,19 @@ function Funnel({ matrix }) {
 
 export function Dashboard({ matrix }) {
   // Only THIS audit: its phase jobs and what they spent (archive/upload/reset jobs are not phases).
-  const { data: usage } = usePoll(() => api("/api/usage?group=phase&scope=current"), 10000);
+  // Mock steps are left out on purpose (invented numbers must never mix with real spending). But an
+  // audit that ran ONLY on the mock then showed 0 tokens and an empty chart (user, 2026-12-01): in that
+  // case, and only then, its simulated numbers are shown, clearly marked as such.
+  const { data: usage } = usePoll(async () => {
+    const real = await api("/api/usage?group=phase&scope=current");
+    if (real.total.steps) return real;
+    const sim = await api("/api/usage?group=phase&scope=current&synthetic=true");
+    return sim.total.steps ? { ...sim, simulated: true } : real;
+  }, 10000);
   const { data: jobs } = usePoll(async () => (await api("/api/jobs?limit=200")).jobs.filter(j => j.action.startsWith("phase-")), 5000);
   if (!usage || !jobs) return html`<p class="mut">…</p>`;
   return html`<section class="dash">
+    ${usage.simulated && html`<p class="small mut"><${Icon} name="bot" /> ${t("dash.simulated")}</p>`}
     <${Kpis} usage=${usage} jobs=${jobs} matrix=${matrix} />
     <div class="charts">
       <${TokensByPhase} usage=${usage} />

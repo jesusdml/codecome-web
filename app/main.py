@@ -199,6 +199,20 @@ def get_finding(finding_id: str):
         raise api_error(422, e.code)
 
 
+@protected.get("/findings/{finding_id}/finding.md")
+def get_finding_md(finding_id: str):
+    try:
+        name, data = db.raw_finding(finding_id)
+    except InvalidFindingId:
+        raise api_error(400, "invalid_finding_id")
+    except FindingNotFound:
+        raise api_error(404, "finding_not_found")
+    # Download only (attachment), never rendered by the browser: it is agent-written text.
+    return Response(data, media_type="text/markdown; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{re.sub(r"[^A-Za-z0-9._-]+", "-", name)}"',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @protected.get("/report")
 def get_report():
     try:
@@ -631,7 +645,8 @@ def put_settings(body: dict, user: str = Depends(require_user)):
 
 class ProfileBody(BaseModel):
     enabled: bool = True
-    new_name: str | None = Field(default=None, max_length=24)
+    new_name: str | None = Field(default=None, max_length=60)  # same as a profile name (app/profiles.py NAME_RE)
+    create: bool = False  # the "Add profile" dialog: refuse an existing name instead of editing that profile
 
 
 @protected.put("/settings/profiles/{name}", dependencies=[Depends(same_origin)], status_code=201)
@@ -641,6 +656,8 @@ def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user))
     profile starts with none, same as a freshly hand-written one would."""
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    if body.create and any(p["name"] == name for p in profiles.admin_view()["profiles"]):
+        raise api_error(409, "profile_exists", name=name)
     try:
         if body.new_name and body.new_name != name:
             profiles.rename_profile(name, body.new_name, user)

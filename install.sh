@@ -24,7 +24,7 @@
 #   --web-user NAME       user of the web service                 (default codecomeweb)
 #   --worker-user NAME    user of the worker (runs phases, Docker) (default codecome)
 #   --group NAME          group shared by both                    (default codecome-web)
-#   --ip IP               address the HTTPS certificate is for    (default: this host's main IPv4)
+#   --ip "IP1 IP2"        address(es) the HTTPS certificate is for (default: every IPv4 of this host)
 #   --names "n1 n2"       DNS names for the certificate           (default: host name)
 #   --host ADDR           address the web listens on              (default: same as --ip)
 #   --port N              HTTPS port                              (default 8100)
@@ -32,6 +32,7 @@
 #   --admin-password-file F   read that password from F (first line; keep it 0600, delete it after)
 #   --skip-docker         do not check or offer Docker (e.g. it is managed elsewhere)
 #   --install-opencode    with --yes: install opencode if missing (default: ask)
+#   --install-codeql      with --yes: let CodeCome download CodeQL (~400 MB) (default: ask)
 #   --opencode-version V  opencode version to install if missing   (default: 1.19.6)
 #   --yes                 do not ask; accept defaults and the warnings shown
 #
@@ -56,6 +57,7 @@ YES=0
 SKIP_DOCKER=0
 INSTALL_CODECOME=0
 INSTALL_OPENCODE=0
+INSTALL_CODEQL=0
 OPENCODE_VERSION="1.19.6"   # what the maintainer runs; the official installer only does OpenCode 1
 OPENCODE_LINK=""
 declare -A OPT=()
@@ -112,6 +114,7 @@ while [ $# -gt 0 ]; do
     --admin-password-file) OPT[ADMIN_PW_FILE]=$2; shift ;;
     --skip-docker) SKIP_DOCKER=1 ;;
     --install-opencode) INSTALL_OPENCODE=1 ;;
+    --install-codeql) INSTALL_CODEQL=1 ;;
     --opencode-version) OPENCODE_VERSION=$2; shift ;;
     --install-codecome) INSTALL_CODECOME=1 ;;
     -h|--help) sed -n '5,32s/^# \{0,1\}//p' "$0"; exit 0 ;;
@@ -141,10 +144,23 @@ codecome_venv() {
       || die "Could not install: ${m[*]}"
     INSTALLED_PKGS+=("${m[@]}")
   fi
+  # CodeCome's own setup ends by downloading CodeQL (~400 MB), silently and for a long time on a slow
+  # link (seen for real 2026-11-30). Ask first, like every other third-party download here; when
+  # declined, CodeCome's Makefile honours CODEQL=0 and records CodeQL as disabled.
+  local codeql_env=()
+  if grep -q "codeql.py install" "$CODECOME/Makefile" 2>/dev/null && ! ls "$CODECOME"/.tools/codeql/*/current/codeql >/dev/null 2>&1; then
+    warn "CodeCome's setup downloads CodeQL (about 400 MB; it can take a long time on a slow connection)."
+    if [ "$INSTALL_CODEQL" = 1 ] || { [ "$YES" != 1 ] && confirm "Download CodeQL now?" y; }; then
+      :
+    else
+      codeql_env=(CODEQL=0)
+      warn "Skipping CodeQL. To add it later: cd $CODECOME && sudo make venv"
+    fi
+  fi
   say "Setting up CodeCome's own virtualenv (make venv - its own requirements.txt, nothing duplicated here)..."
   # CodeCome's CodeQL download (~400 MB) prints no progress, so a minute-long silence looks like a hang
   # (user, 2026-11-30). It writes a growing zip under its own tmp/: watch that file and say how far it got.
-  ( cd "$CODECOME" && make venv ) &
+  ( cd "$CODECOME" && env "${codeql_env[@]}" make venv ) &
   local mpid=$! rc=0
   (
     last=0
@@ -394,14 +410,23 @@ say "code in $PREFIX, data in $DATA, archives in $ARCHIVES"
 
 # ---------------------------------------------------------------- 7. HTTPS
 step "7/9 HTTPS (local CA)"
-DEF_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
+# Every IPv4 this host can be reached on, the default route's first (user, 2026-11-30: in a VirtualBox
+# VM the default route is the NAT address, while the browser reaches it on the host-only one).
+# Container and virtual bridges are left out: nobody browses to docker0.
+ROUTE_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
+ALL_IPS=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(lo$|docker|br-|veth|virbr|lxc|cni|flannel|tailscale)/ {sub(/\/.*/, "", $4); print $4}')
+DEF_IP=$(printf '%s\n' $ROUTE_IP $ALL_IPS | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')
 DEF_NAMES=$(printf '%s\n' "$(hostname -s)" "$(hostname -f 2>/dev/null || true)" | grep -E '^[A-Za-z0-9.-]+$' | sort -u | tr '\n' ' ' | sed 's/ $//')
-ask IP "IP address for the certificate" "$DEF_IP"
+ask IP "IP addresses for the certificate (space or comma separated)" "$DEF_IP"
+IP=$(printf '%s' "$IP" | tr ',' ' ' | xargs)   # one space-separated list, however it was typed
+for a in $IP; do [[ "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "Not an IPv4 address: $a"; done
+FIRST_IP=${IP%% *}
 ask NAMES "DNS names for the certificate (space separated)" "$DEF_NAMES"
-ask HOST "Address the web listens on" "$IP"
+# One address: listen on it. Several: listen on all of them (0.0.0.0), the certificate covers each.
+ask HOST "Address the web listens on" "$([ "$IP" = "$FIRST_IP" ] && echo "$FIRST_IP" || echo 0.0.0.0)"
 ask PORT "HTTPS port" "8100"
 [[ "$PORT" =~ ^[0-9]{2,5}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || die "Port must be 1024-65535 (no extra privileges)."
-[[ "$HOST" =~ ^[0-9.]+$|^::?$|^[0-9a-fA-F:]+$ ]] || die "Listen address must be an IP (e.g. $IP or 0.0.0.0)."
+[[ "$HOST" =~ ^[0-9.]+$|^::?$|^[0-9a-fA-F:]+$ ]] || die "Listen address must be an IP (e.g. $FIRST_IP or 0.0.0.0)."
 "$PREFIX/deploy/tls-setup.sh" --dir "$TLS_DIR" --group "$WEB_PRIMARY" --ip "$IP" --names "$NAMES"
 
 # ---------------------------------------------------------------- 8. first admin + units
@@ -469,7 +494,7 @@ mv "$MANIFEST.new" "$MANIFEST"; chmod 0644 "$MANIFEST"
 
 # ---------------------------------------------------------------- 9. check
 step "9/9 Checking"
-URL="https://$IP:$PORT/"
+URL="https://$FIRST_IP:$PORT/"
 ok=0
 for _ in $(seq 1 20); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$TLS_DIR/ca.crt" "$URL" || true)" = 200 ]; then ok=1; break; fi
@@ -480,6 +505,7 @@ for s in codecome-mock codecome-worker codecome-web; do printf '  %-16s %s\n' "$
 
 say ""
 say "CodeCome Web is running:  $URL"
+for a in ${IP#"$FIRST_IP"}; do say "                          https://$a:$PORT/"; done
 for n in $NAMES; do say "                          https://$n:$PORT/"; done
 say ""
 say "If you (or your team) bookmarked an old http://...:$PORT/ link from before HTTPS was added,"

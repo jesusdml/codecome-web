@@ -10,8 +10,9 @@ const COUNTDOWN_S = 5;
 // Three inline steps (docs/TODO.md "EMERGENCY STOP", agreed 2026-11-28): click, a counting-down
 // re-confirm, then a typed challenge (today's day of the week - the server re-checks it too, see
 // app/main.py _today_day_names). Esc, or the countdown reaching 0, reverts to the plain button -
-// never a popup. Shown next to a running phase card and a running 4·5 matrix cell; `compact`
-// drops the explanatory hint line for the tighter matrix cell.
+// never a popup. Shown next to a phase card's Launch/Repeat button and in a running 4·5 matrix cell.
+// The idle button is a plain grey one, not a red warning (user, 2026-12-01: it read as an error
+// message); with no `job` running it is shown disabled, so it is always in the same place.
 export function EmergencyStop({ job, compact }) {
   const [stage, setStage] = useState("idle"); // idle | confirm | challenge | sending
   const [count, setCount] = useState(COUNTDOWN_S);
@@ -52,9 +53,11 @@ export function EmergencyStop({ job, compact }) {
 
   return html`<div class=${"estop" + (compact ? " compact" : "")}>
     ${stage === "idle" && html`
-      <button type="button" class="btn danger outline small" onClick=${() => setStage("confirm")}>
-        <${Icon} name="warn" /> ${t("estop.button")}</button>
-      ${!compact && html`<div class="small mut estop-hint">${t("estop.hint")}</div>`}`}
+      ${compact
+        ? html`<button type="button" class="btn small iconbtn" disabled=${!job} title=${t("estop.button")}
+            aria-label=${t("estop.button")} onClick=${() => setStage("confirm")}><${Icon} name="stop" /></button>`
+        : html`<button type="button" class="btn" disabled=${!job} title=${t("estop.hint")}
+            onClick=${() => setStage("confirm")}><${Icon} name="stop" /> ${t("estop.button")}</button>`}`}
     ${stage === "confirm" && html`<span class="estop-row">
       <button type="button" class="btn danger small" onClick=${() => setStage("challenge")}>
         <${Icon} name="warn" /> ${t("estop.confirm", { n: count })}</button>

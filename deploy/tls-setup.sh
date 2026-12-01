@@ -7,7 +7,7 @@
 #   --renew   new server certificate signed by the existing CA (e.g. before it expires)
 #   --dir     where the CA and the certificate live      (default /etc/codecome-web/tls)
 #   --group   group allowed to read the server key       (default codecomeweb)
-#   --ip      address the certificate is valid for       (default: this host's main IPv4)
+#   --ip      address(es) the certificate is valid for, space separated (default: this host's main IPv4)
 #   --names   DNS names it is valid for                  (default: short and full host name)
 # Creates only what is missing (idempotent). Called by install.sh.
 #
@@ -43,7 +43,11 @@ getent group "$GROUP" >/dev/null || { echo "Group $GROUP does not exist." >&2; e
 if [ -z "$IP" ]; then
   IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
 fi
-[[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "Could not tell this host's IPv4; pass --ip." >&2; exit 1; }
+IP=$(printf '%s' "$IP" | tr ',' ' ' | xargs)
+[ -n "$IP" ] || { echo "Could not tell this host's IPv4; pass --ip." >&2; exit 1; }
+for a in $IP; do
+  [[ "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "Not an IPv4 address: $a" >&2; exit 1; }
+done
 if [ -z "$NAMES" ]; then
   NAMES=$(printf '%s\n' "$(hostname -s)" "$(hostname -f 2>/dev/null || true)" | grep -E '^[A-Za-z0-9.-]+$' | sort -u | tr '\n' ' ')
 fi
@@ -58,7 +62,7 @@ cd "$DIR"
 
 if [ ! -s ca.key ] || [ ! -s ca.crt ]; then
   echo "== creating the local CA (valid $CA_DAYS days)"
-  NC="permitted;IP:$IP/255.255.255.255"
+  NC=""; for a in $IP; do NC="$NC${NC:+,}permitted;IP:$a/255.255.255.255"; done
   for n in $NAMES; do NC="$NC,permitted;DNS:$n"; done
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ca.key
   openssl req -x509 -new -key ca.key -sha256 -days "$CA_DAYS" -subj "/CN=CodeCome LAN CA/O=CodeCome Web" \
@@ -70,10 +74,16 @@ if [ ! -s ca.key ] || [ ! -s ca.crt ]; then
   rm -f server.crt   # a new CA needs a new server certificate
 fi
 
+# A different address list than the current certificate's means a new server certificate.
+if [ -s server.crt ]; then
+  for a in $IP; do openssl x509 -in server.crt -noout -ext subjectAltName 2>/dev/null | grep -q "IP Address:$a\b" || RENEW=1; done
+fi
+
 if [ ! -s server.crt ] || [ ! -s server.key ] || [ "$RENEW" = 1 ]; then
   echo "== creating the server certificate (valid $SRV_DAYS days): IP $IP, names: $NAMES"
-  SAN="IP:$IP"; for n in $NAMES; do SAN="$SAN,DNS:$n"; done
-  CN=$(echo "$NAMES" | awk '{print $NF}'); CN=${CN:-$IP}
+  SAN=""; for a in $IP; do SAN="$SAN${SAN:+,}IP:$a"; done
+  for n in $NAMES; do SAN="$SAN,DNS:$n"; done
+  CN=$(echo "$NAMES" | awk '{print $NF}'); CN=${CN:-${IP%% *}}
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out server.key.new
   openssl req -new -key server.key.new -subj "/CN=$CN/O=CodeCome Web" -out server.csr
   printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' \
@@ -81,6 +91,16 @@ if [ ! -s server.crt ] || [ ! -s server.key ] || [ "$RENEW" = 1 ]; then
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days "$SRV_DAYS" \
     -extfile server.ext -out server.crt.new
   rm -f server.csr server.ext
+  # The CA only vouches for what it was created for (nameConstraints: single addresses or a whole subnet,
+  # depending on the version that made it). openssl verify knows those rules; a new address the CA does
+  # not cover needs a new CA, which every browser must trust again: say so and keep the current files.
+  if ! openssl verify -CAfile ca.crt server.crt.new >/dev/null 2>&1; then
+    rm -f server.key.new server.crt.new
+    echo "The local CA in $DIR does not cover these addresses/names: $IP $NAMES" >&2
+    echo "The current certificate is kept. To cover them, remove $DIR/ca.key and $DIR/ca.crt and run this" >&2
+    echo "again: a NEW CA is created, and every browser has to trust it again (open /ca.crt)." >&2
+    exit 1
+  fi
   mv server.key.new server.key; mv server.crt.new server.crt
   chown root:"$GROUP" server.key server.crt; chmod 0640 server.key; chmod 0644 server.crt
 fi

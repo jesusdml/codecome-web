@@ -145,6 +145,18 @@ class ItemDB:
                 return f
         raise FindingNotFound(finding_id)
 
+    def raw_finding(self, finding_id: str) -> tuple[str, bytes]:
+        """The finding's file exactly as on disk (name, bytes), for "Download .md". Same file the
+        detail view shows: the first one whose name starts with the id, folders in STATUSES order."""
+        validate_id(finding_id)
+        for _, p in self._files():
+            m = re.match(r"(CC-\d+)", p.name)
+            if m and m.group(1) == finding_id:
+                if p.stat().st_size > FINDING_MAX:
+                    raise FindingNotFound(finding_id)  # never serve an absurd file (CC-0004)
+                return p.name, p.read_bytes()
+        raise FindingNotFound(finding_id)
+
     def counts(self) -> dict[str, int]:
         c = {s: 0 for s in STATUSES}
         for f in self.list_findings():

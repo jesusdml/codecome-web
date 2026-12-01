@@ -4,6 +4,7 @@ import { html, useState } from "/static/js/lib.js";
 import { Icon } from "/static/js/components/Icon.js";
 import { api } from "/static/js/api.js";
 import { t } from "/static/js/i18n.js";
+import { PageHero } from "/static/js/components/PageHero.js";
 import { usePoll } from "/static/js/poll.js";
 
 // "How it works": three hand-drawn SVG diagrams. Animation is SMIL/CSS only (no script timers),
@@ -132,10 +133,15 @@ function Lifecycle() {
   </section>`;
 }
 
+// What each phase leaves on disk: the same chain the gates check, as a terminal on the header.
+const LEARN_TERM = [["1 recon       → itemdb/notes/", "cmd"], ["2 hypotheses  → findings/PENDING/", "cmd"],
+  ["3 review      → findings (kept or rejected)", "cmd"], ["4 validation  → CONFIRMED + evidence/", "tc-blue"],
+  ["5 exploit     → EXPLOITED + exploits/", "tc-red"], ["6 report      → reports/report.md", "tc-green"]];
+
 export function Learn() {
   return html`<div class="learnpage">
-    <p><a href="#/">← ${t("report.back")}</a></p>
-    <p class="hero">${t("learn.hero")}</p>
+    <${PageHero} eyebrow=${t("tab.learn")} title=${t("learn.hero_title")} lede=${t("learn.hero")}
+      term=${{ title: "~/codecome — itemdb", cmd: "make phase-1 … phase-6", lines: LEARN_TERM }} />
     <${Pipeline} />
     <${InsidePhase} />
     <${Lifecycle} />

@@ -2,41 +2,50 @@
 
 A web interface for [CodeCome](https://www.codecome.ai/) ([source](https://github.com/pruiz/CodeCome)),
 the AI-assisted vulnerability research workspace.
-It turns CodeCome's phases into a guided journey: launch each phase, watch it work live, review
-the findings, read and print the report, replay exploit recordings, and keep a history of finished
-audits as encrypted archives. All the work is still done by CodeCome; this project never changes it.
+It turns CodeCome's phases into a guided journey: start an audit, launch each phase and watch it
+work live, review the findings, read and print the report, replay exploit recordings, and keep a
+history of finished audits as encrypted archives. All the work is still done by CodeCome; this
+project never changes it.
 
 ![License: GPL-3.0-or-later OR AGPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later%20OR%20AGPL--3.0--or--later-blue.svg)
 
 ![The Journey: the six phases, live progress, real cost and cache savings](media/screenshot-journey.webp)
 
-**▶ [A 30-second tour](media/codecome-web-1.1-spot.mp4)** (video, no sound). Screenshots and video
-use invented demo data.
+Screenshots show a real self-audit of an earlier version of CodeCome Web (labelled "v1.pre01"), run
+on Anthropic and local models; the vulnerabilities it found have since been fixed.
 
-- **Journey** — the six phases (recon, hypotheses, counter-analysis, validation, exploit, report)
-  as one page: what is done, what can run next and why not, live progress of the running job,
-  and the per-finding matrix for phases 4 and 5. **It is the only place where anything is launched.**
-- **Findings, Report, Jobs** — read-only views. The report renders CodeCome's Markdown safely,
-  with a PDF print layout and a raw Markdown download. Exploit recordings play in a built-in
-  terminal player.
-- **"Assume"** — accept a finding without validating or exploiting it, with a required reason
-  that goes into the report.
-- **Costs** — tokens, cache savings, machine time and cost per phase, read from opencode's
-  transcripts and priced from `config/prices.json`.
-- **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, job history)
-  into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later.
-- **Upload code** — `.tar.gz` / `.zip` (optionally ZipCrypto-encrypted) through a hardened extractor.
-- **How it works** — an illustrated explanation of the method, for people new to the tool.
+- **Journey** — the whole audit on one page, and **the only place where anything is launched**.
+  With no audit yet, its header is the first step: upload your code, or load the built-in sample
+  project. Then the six phases (recon, hypotheses, counter-analysis, validation, exploit, report):
+  what is done, what can run next and why not, live progress of the running job, an emergency stop,
+  and the per-finding matrix for phases 4 and 5.
+- **Providers and profiles** — a *Provider* is a connection (local/OpenAI-compatible such as Ollama,
+  or Anthropic) with its own list of models, which it can discover by itself; a *profile* is your own
+  mix of those models, phase by phase. API keys are write-only and need no restart.
+- **Findings, Report, Jobs** — read-only views. The report and each finding render CodeCome's
+  Markdown safely, print to PDF and download as Markdown. Exploit recordings play in a built-in
+  terminal player and print as frames.
+- **"Assume"** — accept a finding without validating or exploiting it, with a required reason that
+  goes into the report.
+- **Costs** — tokens, cache savings, machine time and cost per phase, read from opencode's transcripts
+  and priced from `config/prices.json`.
+- **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, job history and
+  usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
+  as it was, costs included.
+- **Mock model** — a built-in fake model and a sample project, so the whole flow can be tried with no
+  GPU, no API key and no cost.
+- **First steps** and **How it works** — a checklist of this installation's state, and an illustrated
+  explanation of the method for people new to the tool.
 - Seven languages (en, es, de, fr, ca, gl, eu), light and dark themes, HTTPS out of the box.
 
 <table>
   <tr>
-    <td width="50%"><img src="media/screenshot-archive.webp" alt="Archive: encrypted audits with their cost and the models used, one at $0 on a local model"></td>
-    <td width="50%"><img src="media/screenshot-matrix-dark.webp" alt="Dark mode: per-finding validation and exploit matrix with a live job"></td>
+    <td width="50%"><img src="media/screenshot-archive.webp" alt="Archive: encrypted audits with their cost and the models used"></td>
+    <td width="50%"><img src="media/screenshot-settings-dark.webp" alt="Dark mode: Settings with model-choice tips, Providers and profiles"></td>
   </tr>
   <tr>
-    <td><sub><b>Archive</b> — one encrypted file per audit, its cost and the models it used (the last one ran on a local model, $0).</sub></td>
-    <td><sub><b>Phases 4 · 5</b> — validation and exploit per finding, live job, "Assume" with a reason (dark mode).</sub></td>
+    <td><sub><b>Archive</b> — one encrypted file per audit, with its cost, tokens and the models it used.</sub></td>
+    <td><sub><b>Settings</b> — Providers with their models, profiles mixing them phase by phase, and tips for choosing (dark mode).</sub></td>
   </tr>
 </table>
 
@@ -49,13 +58,12 @@ use invented demo data.
 
 ## Requirements
 
-- **Debian or Ubuntu** with systemd (tested on Ubuntu 24.04), Python **3.12+**.
-- **CodeCome**, already installed and working: see [github.com/pruiz/CodeCome](https://github.com/pruiz/CodeCome).
-  The installer asks
-  where it is *first* and stops without changing anything if it is not there.
-- **Docker**, used by CodeCome's sandboxes (the installer can install the distribution's package).
-- For model phases: an API key (e.g. Anthropic) and/or a local model server (e.g. Ollama), as
-  CodeCome itself needs.
+- **Debian or Ubuntu** with systemd (tested on Ubuntu 24.04 and a minimal Debian 13), Python **3.12+**.
+- That is all you need beforehand: the installer checks the rest and **offers** to set it up, asking
+  before each step — CodeCome itself, [opencode](https://opencode.ai/) (every phase runs through it),
+  Docker (CodeCome's sandboxes) and CodeQL.
+- For real audits: an API key (e.g. Anthropic) and/or a local model server (e.g. Ollama). The mock
+  model needs neither.
   - **Going local-only?** Phases 1-3 (recon, hypotheses, counter-analysis) are mostly reading and
     summarizing - a small model (around 8-9B, quantized) can be enough, if slow on CPU. Phases 4-5
     (validation, exploit) need a model confident with sustained tool-use/agentic loops and a
@@ -63,8 +71,8 @@ use invented demo data.
     model too small for that will not just be slower, it may simply fail to finish the job. As a
     rough floor: 8GB+ of VRAM (or unified memory) for an 8-9B model at Q4 quantization, more for
     anything larger; a GPU helps a lot but CPU-only works, just much slower (tens of minutes per
-    phase instead of a few). However much you have, test with a throwaway audit before relying on
-    it for a real one.
+    phase instead of a few). Ollama gives new models a small context window: make a tag with a
+    larger one (32k or more). However much you have, test with a throwaway audit first.
 
 ## Install
 
@@ -74,16 +82,25 @@ From the unpacked source tree:
 sudo ./install.sh
 ```
 
-It asks, in this order: where CodeCome is, where CodeCome Web goes (default `/opt/codecome-web`;
-a path under `/home` works too), where data and archives go, which users run the two services
-(new ones are created by default, existing ones can be used), the certificate's IP and names, the
-port (default **8100**), and the first administrator's password. Then it does everything else:
-system packages, users and group, ACLs where needed, the virtualenv, systemd units, a local HTTPS
-certificate authority, and a health check. It prints the URL and the CA's fingerprints at the end.
+It goes step by step and asks before anything that downloads or changes the system:
+
+1. **CodeCome** — where it is; if it is missing, it offers to clone it (pinned to the commit this
+   release was tested against) and run its own setup. CodeCome's setup downloads CodeQL (~400 MB):
+   asked first, and it can be skipped and added later.
+2. Where CodeCome Web, its data and the archives go (default `/opt/codecome-web`; a path under
+   `/home` works too), and which users run the services (new ones are created by default).
+3. **System packages and Docker**, then **opencode** if it is missing (installed for the worker).
+4. The HTTPS certificate: it offers **every IPv4 address of the host** (VM NAT and host-only alike),
+   the names, and the port (default **8100**); then the first administrator's password.
+
+Then it does everything else: users and group, ACLs where needed, the virtualenv, systemd units
+(web, worker and the loopback-only mock model), a local certificate authority, and a health check.
+It prints the URLs and the CA's fingerprints at the end.
 
 - **Re-running it upgrades** the installation (it remembers the answers in a manifest).
-- **Non-interactive:** `sudo ./install.sh --yes --admin NAME --admin-password-file FILE [options]`;
-  see `./install.sh --help` for every option (`--codecome`, `--prefix`, `--web-user`, `--ip`, …).
+- **Non-interactive:** `sudo ./install.sh --yes --admin NAME --admin-password-file FILE [options]`.
+  Downloads and third-party installers are never implied by `--yes` alone: add `--install-codecome`,
+  `--install-opencode` and/or `--install-codeql`. See `./install.sh --help` for every option.
 - **Uninstall:** `sudo /opt/codecome-web/uninstall.sh` keeps data, archives, the CA and the users;
   add `--purge` to remove everything it created. It never removes system packages or touches CodeCome
   (except the ACLs the installer added).
@@ -101,13 +118,21 @@ installer printed.
 - *macOS:* Keychain Access → System → import → open it → Trust → *Always Trust*.
 - *Firefox* (own store, any OS): Settings → Privacy & Security → Certificates → View Certificates →
   Authorities → Import → trust it to identify websites.
-- The CA is **name-constrained**: it can only vouch for this host's IP and names, nothing else.
+- The CA is **name-constrained**: it can only vouch for this host's addresses and names, nothing else.
+  Covering a new address later needs a new CA (the setup script says so plainly).
 
-**API keys** live only in the worker's `worker.env` (0600, e.g. `/var/lib/codecome/worker.env`),
-never in the web: add `ANTHROPIC_API_KEY=…` there and `sudo systemctl restart codecome-worker`.
+**Then open *First steps*.** Its header shows what is already set up, and it walks through the rest:
 
-**Models and profiles** are chosen in *Settings* by an administrator (`config/profiles.json`,
-created from [config/profiles.example.json](config/profiles.example.json), lists what can be chosen).
+![With no audit yet, the Journey's header is the first step: upload code or use the sample project](media/screenshot-start.webp)
+
+1. **Start an audit** from the Journey: upload a `.tar.gz` / `.zip`, or load the sample project.
+2. **Providers** (*Settings*): a fresh install ships with the Mock plus two samples to edit into a
+   real Ollama/OpenAI-compatible endpoint and a real Anthropic key. Keys are write-only and take
+   effect without a restart.
+3. **Models**: type the exact id the endpoint understands, or *Discover models*; enable the ones to use.
+4. **Profiles**: a name and a Provider/model per phase — your strongest model for validation and
+   exploit, a faster one for the first phases. *Make active* the one the next launches use.
+5. **Launch** from the Journey. The Mock profile runs the whole flow on the sample project for free.
 
 **More web users:**
 `sudo -u codecomeweb env CODECOME_USERS=/opt/codecome-web/data/users.json /opt/codecome-web/.venv/bin/python /opt/codecome-web/tools/adduser.py NAME`
@@ -122,35 +147,41 @@ created from [config/profiles.example.json](config/profiles.example.json), lists
  browser ──HTTPS──▶ codecome-web (FastAPI, unprivileged)          codecome-worker (only process with Docker)
                      │ reads CodeCome's itemdb/, reports            │ takes one job at a time
                      │ enqueues jobs, never runs commands  ──jobs.db──▶ runs `make phase-N` in CodeCome
-                     │ settings, users, ledger (read)               │ archive / rescue / upload (Python)
+                     │ settings, providers, users, ledger (read)    │ archive / rescue / upload (Python)
                      └──────────── shared data dir (SQLite WAL, logs, one-shot secrets) ──┘
+                                                                     codecome-mock: fake model, 127.0.0.1 only
 ```
 
-- **Two services, two users.** The web cannot start processes, touch Docker or read API keys. It
-  only enqueues jobs from a closed list (`phase-1…6`, plus archive/rescue/upload/reset). The worker
-  builds the command itself (`make phase-N FINDING=CC-…`, never a shell) and publishes a real pulse:
-  CPU, memory and I/O of the process group, opencode's transcript (tokens, retries) and the output.
+- **Three services, two users.** The web cannot start processes, touch Docker or read API keys. It
+  only enqueues jobs from a closed list (`phase-1…6`, plus archive/rescue/upload/reset and a few
+  settings jobs). The worker builds the command itself (`make phase-N FINDING=CC-…`, never a shell)
+  and publishes a real pulse: CPU, memory and I/O of the process group, opencode's transcript
+  (tokens, retries) and the output. The mock model listens on loopback only.
 - **CodeCome's files are the source of truth.** Phase status is derived from what is on disk
   (`itemdb/notes`, `findings/<STATUS>/`, `runs/`, reports) and CodeCome's own gates
   (`tools/gate-check.py`) decide what can be launched; the web adds only its own state (jobs,
-  "assumed" marks, settings) in SQLite.
+  "assumed" marks, settings, the usage ledger) in SQLite.
 - **Front end without a build step.** Preact + htm (vendored, pinned by hash), ES modules served as
   is, a strict Content-Security-Policy (no inline scripts or styles), no `innerHTML`: everything the
   agents wrote is rendered as text.
-- **Files:** `app/` (API and front end), `worker.py`, `tools/` (adduser, test LLM server, demo),
-  `deploy/` (TLS setup, unit templates), `install.sh`, `uninstall.sh`, `tests/`.
+- **Files:** `app/` (API and front end), `worker.py`, `tools/` (adduser, mock model, demo),
+  `config/` (providers, profiles, prices, the mock's scenario and sample project), `deploy/`
+  (TLS setup, unit templates), `install.sh`, `uninstall.sh`, `tests/`.
 
 ## Security model
 
-<img src="media/screenshot-upload.webp" align="right" width="300" alt="Upload code: a zip chosen and the new audit named">
+<img src="media/screenshot-upload.webp" align="right" width="300" alt="Upload code: the dialog where a .tar.gz or .zip is dropped">
 
 - **Agent output is untrusted.** Markdown is parsed to a tree of allowed tags (links limited to
   safe schemes); recordings are parsed into plain text; files are read with `O_NOFOLLOW`, size caps
-  and an inside-the-workspace check; images are served only after a magic-byte check.
+  and an inside-the-workspace check; images are served only after a magic-byte check; downloads of
+  agent-written files are attachments, never rendered.
 - **Sessions:** scrypt password hashes, an HMAC-signed `Secure; HttpOnly; SameSite=Strict` cookie,
   login rate limiting, an extra same-origin check on every state-changing request.
-- **Admins vs auditors:** profiles, models, archiving, rescuing and uploading are admin decisions;
-  the server enforces it, not only the UI.
+- **Admins vs auditors:** providers, profiles, keys, archiving, rescuing and uploading are admin
+  decisions; the server enforces it, not only the UI.
+- **API keys** are write-only: they travel to the worker through a one-shot file and live in its own
+  0600 file; the web only knows whether one is set.
 - **Uploads:** type by content; extraction entry by entry by our own code (no `tar -x`/`unzip`):
   no absolute paths, `..`, links, devices or setuid; caps on entries, size and compression ratio;
   all-or-nothing.
@@ -158,7 +189,8 @@ created from [config/profiles.example.json](config/profiles.example.json), lists
   (never argv, environment, database or logs) and is **never stored**: a lost password means an
   unreadable archive. The workspace is emptied only after the archive has been decrypted again and
   checked file by file.
-- **Hardening:** both services run with `NoNewPrivileges`, `ProtectSystem` and `ProtectHome`; the
+- **Emergency stop** asks for a countdown confirmation and today's weekday, checked by the server too.
+- **Hardening:** the services run with `NoNewPrivileges`, `ProtectSystem` and `ProtectHome`; the
   code is owned by root and read-only for them.
 
 ## Development
@@ -172,15 +204,21 @@ sudo tools/test-install-container.sh             # install.sh for real in a thro
 ```
 
 `tools/mock_llm.py` is an OpenAI-compatible fake model server for running phases without a GPU or
-spending (used by the `mock` profile). Its scripts validate and exploit only the first finding,
-CC-0001: launch Phases 4 and 5 on that one (the other two findings stay pending). Guard tests keep the licensing complete
-(`tests/test_licensing.py`) and private data out of the code (`tests/test_public_clean.py`).
-User-facing text lives only in `app/locales/*.json` (same keys in every language).
+spending (used by the Mock provider). Its scenario, `config/mock/phase1.json`, is generated by
+`tools/build_mock_scenario.py`: one script per phase, and for phases 4-5 one per finding of the
+sample project (`config/mock/sample-src/`), including a simulated exploit recording. Guard tests keep
+the licensing complete (`tests/test_licensing.py`) and private data out of the code
+(`tests/test_public_clean.py`). User-facing text lives only in `app/locales/*.json` (same keys in
+every language).
 
 ## Limitations
 
 - Debian/Ubuntu only for now; one CodeCome workspace = one audit at a time (projects are on the
   roadmap); one worker runs one job at a time.
+- CodeCome is pinned to the commit each release was tested against; a newer one may need a newer
+  CodeCome Web.
+- The mock model is a demo: its numbers are simulated (and shown as such) and nothing is executed.
+- On a very slow network, opencode can time out creating its first session.
 - The local CA covers the LAN case; a certificate of your own can replace the files in
   `/etc/codecome-web/tls` (an admin view for it is planned).
 - Encrypted zip uploads: ZipCrypto only (git as source planned too).

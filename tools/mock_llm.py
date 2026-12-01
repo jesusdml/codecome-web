@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import threading
 import time
@@ -75,9 +76,25 @@ def load_scenarios(path: Path) -> tuple[list[tuple[str, list[list[dict]]]], list
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if isinstance(data, list):
         return [], split_turns(data)
-    scen = [(str(s["match"]).lower(), split_turns(s["script"])) for s in data.get("scenarios", [])]
+    scen = []
+    for s in data.get("scenarios", []):
+        turns = split_turns(s["script"])
+        per = s.get("per_finding")
+        if isinstance(per, dict) and per:  # one script per finding (Phases 4 and 5); "script" is the fallback
+            turns = {"": turns, **{str(k).upper(): split_turns(v) for k, v in per.items()}}
+        scen.append((str(s["match"]).lower(), turns))
     default = split_turns(data["default"]) if "default" in data else (scen[0][1] if scen else [])
     return scen, default
+
+
+ASSIGNED_RE = re.compile(r"##\s*Assigned finding\s+\S*?(CC-\d{1,6})", re.I)
+
+
+def assigned_finding(text: str) -> str | None:
+    """The finding CodeCome put in the prompt's "## Assigned finding" section (its placeholder is
+    replaced there; the example ids sit in another section), or None."""
+    m = ASSIGNED_RE.search(text)
+    return m.group(1).upper() if m else None
 
 
 def first_user_text(messages: list[dict]) -> str:
@@ -128,9 +145,15 @@ class Server(ThreadingHTTPServer):
 
     def pick(self, messages: list[dict]) -> tuple[str, list[list[dict]]]:
         self.refresh()
-        head = first_user_text(messages).lower()
+        text = first_user_text(messages)
+        head = text.lower()
         for match, turns in self.scenarios:
             if match in head:
+                if isinstance(turns, dict):  # per finding: its own script, or the fallback
+                    fid = assigned_finding(text)
+                    if fid in turns:
+                        return f"{match} {fid}", turns[fid]
+                    return match, turns[""]
                 return match, turns
         return "default", self.default
 

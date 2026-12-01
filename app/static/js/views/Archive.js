@@ -8,6 +8,7 @@ import { usePoll } from "/static/js/poll.js";
 import { STATUSES, chip } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { modelIdLabel } from "/static/js/profiles.js";
+import { AuditDialog } from "/static/js/components/AuditActions.js";
 
 // Archive: the history of archived audits, read from the worker's unencrypted cards.
 // Archiving lives in Settings; here admins can download an archive or RESCUE it into an empty
@@ -111,16 +112,24 @@ function DeleteDialog({ a, onClose }) {
 
 export function Archive() {
   const { data: d, error, reload } = usePoll(() => api("/api/archives"), 15000);
+  const { data: st, reload: reloadSt } = usePoll(() => api("/api/settings"), 15000);  // for the current audit's card
   const [rescuing, setRescuing] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const [acting, setActing] = useState(null);  // "archive" | "reset": the current audit's dialog
   if (error && !d) return html`<p class="c-bad">${errText(error.detail) || error.message}</p>`;
   if (!d) return html`<p class="mut">…</p>`;
   const rows = d.archives;
   return html`
     <${PageHero} eyebrow=${t("archive.eyebrow")} title=${rows.length === 1 ? t("archive.hero_one") : t("archive.hero", { n: rows.length })} lede=${t("archive.lede")}
+      actions=${st && st.can_edit && html`
+        <button class="btn primary" disabled=${st.src_empty} title=${st.src_empty ? t("archive.nothing") : ""}
+          onClick=${() => setActing("archive")}><${Icon} name="box" /> ${t("archive.open_btn")}</button>
+        <button class="btn danger ondark" disabled=${st.src_empty} title=${st.src_empty ? t("archive.nothing") : ""}
+          onClick=${() => setActing("reset")}><${Icon} name="reset" /> ${t("reset.btn")}</button>`}
       term=${{ title: "~/codecome-archives", cmd: "ls -t *.tar.gz.gpg",
         lines: rows.length ? rows.slice(0, 5).map(a => [a.id + ".tar.gz.gpg", "cmd", size(a.size), "tc-dim"])
           : [[t("archive.empty_term"), "tc-dim"]] }} />
+    ${acting && st && html`<${AuditDialog} kind=${acting} d=${st} onClose=${done => { setActing(null); if (done) { reload(); reloadSt(); } }} />`}
     ${rows.length ? html`<div class="tablecard"><div class="tablewrap"><table class="archives">
       <tr><th>${t("archive.col.date")}</th><th>${t("archive.col.project")}</th><th>${t("archive.col.phases")}</th>
         <th>${t("archive.col.findings")}</th><th>${t("archive.col.content")}</th><th>${t("archive.col.tokens")}</th>

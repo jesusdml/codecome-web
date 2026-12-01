@@ -83,3 +83,21 @@ def test_public_ca_certificate_is_served_but_never_a_key(monkeypatch, tmp_path):
     assert "attachment" in r.headers["content-disposition"]
     ca.write_text("-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n")
     assert c.get("/ca.crt").status_code == 404                           # never serve anything with a key
+
+
+def test_finding_downloads_as_markdown_exactly_as_on_disk(client):
+    # User, 2026-12-01: print/export a finding (PDF is the browser's own print; .md is this download).
+    r = client.get("/api/findings/CC-0002/finding.md")
+    assert r.status_code == 200
+    assert r.content == (FIX / "itemdb/findings/CONFIRMED/CC-0002-path.md").read_bytes()
+    assert r.headers["content-disposition"] == 'attachment; filename="CC-0002-path.md"'  # never shown inline
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["content-type"].startswith("text/markdown")
+
+
+@pytest.mark.parametrize("bad,code", [("CC-9999", 404), ("cc-0001", 400), ("CC-1;ls", 400)])
+def test_finding_download_refuses_unknown_or_invalid_ids(client, bad, code):
+    assert client.get(f"/api/findings/{bad}/finding.md").status_code == code
+
+
+def test_finding_download_needs_login(anon):
+    assert anon.get("/api/findings/CC-0002/finding.md").status_code == 401

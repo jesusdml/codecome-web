@@ -24,6 +24,7 @@ const P = {
   flask: html`<path d="M9 3h6M10 3v6L4.6 18.5A1.7 1.7 0 0 0 6.1 21h11.8a1.7 1.7 0 0 0 1.5-2.5L14 9V3M6.8 15h10.4" />`,
   bolt: html`<path d="M13 2 4 14h7l-1 8 9-12h-7z" />`,
   play: html`<path d="M7 4.5v15l12-7.5z" fill="currentColor" />`,
+  stop: html`<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" />`,
   pause: html`<rect x="6.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" /><rect x="14" y="5" width="3.5" height="14" rx="1" fill="currentColor" />`,
   start: html`<path d="M6 5v14" /><path d="M18 5 9 12l9 7z" fill="currentColor" />`,
   prev: html`<path d="M16 5 7 12l9 7z" fill="currentColor" />`,
