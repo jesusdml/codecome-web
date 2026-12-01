@@ -7,6 +7,8 @@ work live, review the findings, read and print the report, replay exploit record
 history of finished audits as encrypted archives. All the work is still done by CodeCome; this
 project never changes it.
 
+**▶ [A 40-second tour](media/codecome-web-1.2.1-spot.mp4)** (video, no sound; invented demo data).
+
 ![License: GPL-3.0-or-later OR AGPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later%20OR%20AGPL--3.0--or--later-blue.svg)
 
 ![The Journey: the six phases, live progress, real cost and cache savings](media/screenshot-journey.webp)
