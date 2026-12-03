@@ -169,8 +169,8 @@ def test_python_version_is_checked_before_anything_is_touched():
     assert first < text.index('step "1/9 CodeCome"')
     fn = text[text.index("check_python() {"):first]
     # (installed version or None, apt candidate, accepted)
-    for have, candidate, ok in (("3.11.2", "", False), ("3.12.3", "", True), ("3.13.5", "", True),
-                                (None, "3.11.2-1+b1", False), (None, "3.13.5-1", True), (None, "(none)", True)):
+    for have, candidate, ok in (("3.10.12", "", False), ("3.11.2", "", True), ("3.13.5", "", True),
+                                (None, "3.10.6-1", False), (None, "3.11.2-1+b1", True), (None, "(none)", True)):
         prog = "set -euo pipefail\ndie() { echo \"$*\" >&2; exit 1; }\n"
         prog += f'python3() {{ echo "{have}"; }}\n' if have else "command() { return 1; }\n"
         prog += f'apt-cache() {{ echo "  Candidate: {candidate}"; }}\n' + fn + "\ncheck_python\n"

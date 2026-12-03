@@ -27,14 +27,23 @@ name = args[0]
 base = Path(__file__).resolve().parent.parent
 path = Path(os.environ.get("CODECOME_USERS", base / "data" / "users.json"))
 path.parent.mkdir(parents=True, exist_ok=True)
-if from_stdin:
+MIN = 12
+if from_stdin:  # a script is feeding it: no second chance, fail loudly
     pw = sys.stdin.readline().rstrip("\n")
-else:
-    pw = getpass.getpass("Password: ")
-if len(pw) < 12:
-    sys.exit("At least 12 characters.")
-if not from_stdin and pw != getpass.getpass("Repeat it: "):
-    sys.exit("They do not match.")
+    if len(pw) < MIN:
+        sys.exit(f"At least {MIN} characters.")
+else:  # a person is typing: ask again instead of aborting (and with it, the installer)
+    try:
+        while True:
+            pw = getpass.getpass("Password: ")
+            if len(pw) < MIN:
+                print(f"At least {MIN} characters. Try again (Ctrl+C to cancel).", file=sys.stderr)
+            elif pw != getpass.getpass("Repeat it: "):
+                print("They do not match. Try again.", file=sys.stderr)
+            else:
+                break
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("\nCancelled: no user was saved.")
 users = json.loads(path.read_text()) if path.exists() else {}
 users[name] = hash_password(pw)
 tmp = path.with_name("." + path.name + ".tmp")

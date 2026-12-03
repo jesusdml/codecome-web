@@ -132,8 +132,8 @@ command -v systemctl >/dev/null || die "systemd is required."
 
 say "CodeCome Web installer — $(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/pyproject.toml")"
 
-# Python first, before anything is cloned, downloaded or installed: on Debian 12 (Python 3.11) this only
-# failed after CodeCome's whole setup and the CodeQL download (seen for real 2026-12-02).
+# Python first, before anything is cloned, downloaded or installed: a too old Python used to show only
+# after CodeCome's whole setup and the CodeQL download (seen for real 2026-12-02).
 check_python() {
   local v
   if command -v python3 >/dev/null; then
@@ -142,8 +142,8 @@ check_python() {
     v=$(LC_ALL=C apt-cache policy python3 2>/dev/null | sed -n 's/^ *Candidate: *//p')
     [[ "$v" =~ ^[0-9]+\.[0-9]+ ]] || return 0  # no package lists yet: checked again once installed
   fi
-  dpkg --compare-versions "$v" ge 3.12 \
-    || die "Python 3.12 or newer is required (this system has $v): use Debian 13 or Ubuntu 24.04, or newer."
+  dpkg --compare-versions "$v" ge 3.11 \
+    || die "Python 3.11 or newer is required (this system has $v): use Debian 12 or Ubuntu 24.04, or newer."
 }
 check_python
 

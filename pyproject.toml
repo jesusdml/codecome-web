@@ -14,7 +14,7 @@ name = "codecome-web"
 version = "1.2.1"
 description = "Web interface for CodeCome: a guided journey through the audit phases, findings, reports, archives and costs."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "GPL-3.0-or-later OR AGPL-3.0-or-later"
 license-files = ["LICENSE", "AGPL-LICENSE", "NOTICE", "app/static/vendor/LICENSE-*.txt", "app/static/vendor/fonts/OFL-*.txt"]
 authors = [{ name = "@jesusdml" }]
@@ -25,6 +25,7 @@ classifiers = [
     "Framework :: FastAPI",
     "Intended Audience :: Information Technology",
     "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Security",
 ]
