@@ -132,6 +132,21 @@ command -v systemctl >/dev/null || die "systemd is required."
 
 say "CodeCome Web installer — $(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/pyproject.toml")"
 
+# Python first, before anything is cloned, downloaded or installed: on Debian 12 (Python 3.11) this only
+# failed after CodeCome's whole setup and the CodeQL download (seen for real 2026-12-02).
+check_python() {
+  local v
+  if command -v python3 >/dev/null; then
+    v=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')
+  else  # not installed yet (it is in PKGS): look at what apt would install
+    v=$(LC_ALL=C apt-cache policy python3 2>/dev/null | sed -n 's/^ *Candidate: *//p')
+    [[ "$v" =~ ^[0-9]+\.[0-9]+ ]] || return 0  # no package lists yet: checked again once installed
+  fi
+  dpkg --compare-versions "$v" ge 3.12 \
+    || die "Python 3.12 or newer is required (this system has $v): use Debian 13 or Ubuntu 24.04, or newer."
+}
+check_python
+
 # CodeCome's own setup: `make venv` needs make and python3-venv, which a minimal Debian lacks
 # (seen for real 2026-11-30) and which the general package step comes too late to provide.
 codecome_venv() {
@@ -297,7 +312,7 @@ if [ ${#MISSING[@]} -gt 0 ]; then
 else
   say "All present: ${PKGS[*]}"
 fi
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || die "Python 3.12 or newer is required ($(python3 --version))."
+check_python  # again: python3 may have been installed just now
 if [ "$SKIP_DOCKER" = 0 ] && ! command -v docker >/dev/null; then
   warn "Docker is not installed. CodeCome runs its sandboxes with it."
   if confirm "Install Docker from the distribution (docker.io)?" y; then

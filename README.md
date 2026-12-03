@@ -60,7 +60,8 @@ on Anthropic and local models; the vulnerabilities it found have since been fixe
 
 ## Requirements
 
-- **Debian or Ubuntu** with systemd (tested on Ubuntu 24.04 and a minimal Debian 13), Python **3.12+**.
+- **Debian or Ubuntu** with systemd (tested on Ubuntu 24.04 and a minimal Debian 13), Python **3.12+**:
+  Debian 13 or Ubuntu 24.04 or newer. Debian 12 ships Python 3.11 and the installer stops at once.
 - That is all you need beforehand: the installer checks the rest and **offers** to set it up, asking
   before each step — CodeCome itself, [opencode](https://opencode.ai/) (every phase runs through it),
   Docker (CodeCome's sandboxes) and CodeQL.

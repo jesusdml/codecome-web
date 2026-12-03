@@ -161,3 +161,18 @@ def test_certificate_covers_every_address_of_the_host():
     assert "for a in $IP; do" in tls and "does not cover" in tls  # a new address needs a new CA: said plainly
     # decided by openssl verify (a CA may allow single addresses or a whole subnet: seen for real 2026-11-30)
     assert "openssl verify -CAfile ca.crt server.crt.new" in tls and "CA_TEXT" not in tls
+
+
+def test_python_version_is_checked_before_anything_is_touched():
+    text = (ROOT / "install.sh").read_text()
+    first = text.index("\ncheck_python\n")
+    assert first < text.index('step "1/9 CodeCome"')
+    fn = text[text.index("check_python() {"):first]
+    # (installed version or None, apt candidate, accepted)
+    for have, candidate, ok in (("3.11.2", "", False), ("3.12.3", "", True), ("3.13.5", "", True),
+                                (None, "3.11.2-1+b1", False), (None, "3.13.5-1", True), (None, "(none)", True)):
+        prog = "set -euo pipefail\ndie() { echo \"$*\" >&2; exit 1; }\n"
+        prog += f'python3() {{ echo "{have}"; }}\n' if have else "command() { return 1; }\n"
+        prog += f'apt-cache() {{ echo "  Candidate: {candidate}"; }}\n' + fn + "\ncheck_python\n"
+        out = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+        assert (out.returncode == 0) is ok, (have, candidate, out.stderr)
