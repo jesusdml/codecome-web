@@ -33,7 +33,7 @@ BRANCH = "public"
 
 ALLOW = [  # paths (files or directories) that are published
     "app", "tests", "tools", "config/profiles.example.json", "config/providers.example.json", "config/opencode.example.json", "config/prices.json", "config/mock",
-    "deploy/check.sh", "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "worker.py", "run.sh",
+    "deploy/check.sh", "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "get.sh", "worker.py", "run.sh",
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", ".env.example", ".gitignore",
     "README.md", "ROADMAP.md", "SECURITY.md", "LICENSE", "AGPL-LICENSE", "NOTICE", ".github", "media",
 ]
@@ -86,7 +86,7 @@ def scan(dest: Path, files: list[str]) -> list[str]:
         text = raw.decode("utf-8", "replace")
         allowed = ALLOWED_HITS.get(rel)
         for i, line in enumerate(text.splitlines(), 1):
-            clean = line.replace("@jesusdml", "")
+            clean = line.replace("@jesusdml", "").replace("jesusdml/codecome-web", "")  # public repository
             if PRIVATE.search(clean):
                 hits.append(f"{rel}:{i}: private name/address: {line.strip()[:90]}")
             for e in EMAIL.findall(line):

@@ -26,7 +26,7 @@ from . import apikeys, oneshot
 from .jobs import MAINT_ACTIONS, JobDB, build_argv, err
 from .safe_extract import ExtractError
 from .ledger import Ledger
-from .profiles import ProfileError, Profiles
+from .profiles import ANTHROPIC_KEY_FROM, ProfileError, Profiles
 from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail,
                       beat_summary, classify, host_info)
 
@@ -227,6 +227,7 @@ class Runner:
             except ProfileError as e:
                 self.db.finish(jid, "failed", None, err("profile_unavailable", reason=e.code, name=job.get("profile") or ""))
                 return "failed"
+        apikeys.for_model(env, env.pop(ANTHROPIC_KEY_FROM, None))
         # Taken before launch: nothing touches itemdb/ or runs/ between claim and here, so the
         # window still covers exactly this job, but measured with the filesystem's own clock.
         fs_since = fs_clock(self.root)

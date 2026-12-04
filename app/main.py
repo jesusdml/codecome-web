@@ -31,7 +31,7 @@ from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validat
 from .ledger import GROUPS, Ledger
 from .audit_view import build_audit, build_phase, project_name
 from .docs import DocError, Docs, md_tree, read_safe
-from . import __version__, apikeys, archive_store, oneshot, uploads
+from . import __version__, apikeys, archive_store, oneshot, updates, uploads
 from .archive import has_content
 from .project_cfg import ProjectNameError, clean_name as clean_project_name
 from .gates import BLOCKING, GateRunner, launch_reasons, src_has_code
@@ -581,8 +581,8 @@ def delete_archive(archive_id: str, body: DeleteArchiveBody, user: str = Depends
 class JobBody(BaseModel):
     action: str = Field(max_length=16)
     finding: str | None = Field(default=None, max_length=16)
-    profile: str | None = Field(default=None, max_length=24)
-    model: str | None = Field(default=None, max_length=105)  # a "provider_id/model" combo, never a raw CODECOME_MODEL
+    profile: str | None = Field(default=None, max_length=60)  # app/profiles.py NAME_RE
+    model: str | None = Field(default=None, max_length=141)  # a "provider_id/model" combo, never a raw CODECOME_MODEL
 
 
 @protected.post("/jobs", dependencies=[Depends(same_origin)], status_code=201)
@@ -670,7 +670,7 @@ def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user))
 
 class PhaseModelBody(BaseModel):
     # the combo travels in the body, not the path, same reasoning as ProviderModelBody above.
-    model: str | None = Field(default=None, max_length=105)
+    model: str | None = Field(default=None, max_length=141)  # provider id (60) + "/" + model (80)
 
 
 @protected.put("/settings/profiles/{name}/phases/{phase}", dependencies=[Depends(same_origin)], status_code=201)
@@ -732,6 +732,13 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
     return get_settings(user)
 
 
+def _forget_in_profiles(provider_id: str, model: str | None = None) -> None:
+    try:
+        profiles.forget_models(provider_id, model)
+    except ProfileError as e:  # a broken profiles file: the removal itself is already done
+        raise api_error(500, e.code, **e.params)
+
+
 @protected.delete("/settings/providers/{provider_id}", dependencies=[Depends(same_origin)])
 def delete_provider(provider_id: str, user: str = Depends(require_user)):
     if not _can_edit(user):
@@ -740,6 +747,14 @@ def delete_provider(provider_id: str, user: str = Depends(require_user)):
         providers.delete_provider(provider_id)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
+    _forget_in_profiles(provider_id)
+    key_name = apikeys.provider_key_name(provider_id)
+    shared = any(apikeys.provider_key_name(p["id"]) == key_name for p in providers.admin_view()["providers"])
+    if not shared and _api_key_status([key_name]):  # its stored key goes with it
+        try:
+            jobs.enqueue_maintenance("delete_api_key", user, params={"name": key_name})
+        except (DuplicateJob, InvalidJob):
+            pass  # something is running: the key stays in the worker's file, used by nothing
     return get_settings(user)
 
 
@@ -749,6 +764,8 @@ class ProviderModelBody(BaseModel):
     name: str = Field(max_length=80)
     label: str | None = Field(default=None, max_length=60)
     enabled: bool = True
+    # Local providers: tokens of context the endpoint really serves (Ollama's num_ctx). Omitted = keep.
+    context: int | None = Field(default=None, ge=1024, le=2_000_000)
 
 
 @protected.put("/settings/providers/{provider_id}/models", dependencies=[Depends(same_origin)], status_code=201)
@@ -758,7 +775,8 @@ def put_provider_model(provider_id: str, body: ProviderModelBody, user: str = De
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     try:
-        providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled)
+        providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled,
+                            context=body.context)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
     return get_settings(user)
@@ -773,9 +791,11 @@ def delete_provider_model(provider_id: str, body: ProviderModelNameBody, user: s
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     try:
-        providers.remove_model(provider_id, body.name)
+        removed = providers.remove_model(provider_id, body.name)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
+    if removed:
+        _forget_in_profiles(provider_id, body.name)
     return get_settings(user)
 
 
@@ -791,6 +811,34 @@ def discover_provider_models(provider_id: str, user: str = Depends(require_user)
         raise api_error(400, "provider_not_found", name=provider_id)
     try:
         job_id = jobs.enqueue_maintenance("discover_models", user, params={"provider_id": provider_id})
+    except (DuplicateJob, InvalidJob) as e:
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    return {"id": job_id}
+
+
+@protected.get("/settings/update")
+def get_update(user: str = Depends(require_user)):
+    """What the last check found. `newer` is worked out now, so it clears itself after an upgrade."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    found = jobs.last_result("check_update")
+    out = {"installed": __version__, "repository": updates.REPOSITORY, "checked_at": None,
+           "latest": None, "published": None, "newer": False, "tree": []}
+    if found:
+        result, when = found
+        newer = updates.is_newer(result["latest"], __version__)
+        out.update(checked_at=when, latest=result["latest"], published=result["published"], newer=newer,
+                   tree=result["tree"] if newer else [])
+    return out
+
+
+@protected.post("/settings/update/check", dependencies=[Depends(same_origin)], status_code=201)
+def check_for_update(user: str = Depends(require_user)):
+    """Queues the check for the worker. There is no automatic one: only this button."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    try:
+        job_id = jobs.enqueue_maintenance("check_update", user)
     except (DuplicateJob, InvalidJob) as e:
         raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
     return {"id": job_id}

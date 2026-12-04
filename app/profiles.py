@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 
 from .jobs import CodedError
+from .providers import ID_RE, MODEL_NAME_RE
 
 # Free-form, like project_cfg.py's own project-name field (user, 2026-11-30: "no reason a name
 # can't start with a capital letter" - this is a display name/storage key, not a slug a human
@@ -29,7 +30,8 @@ ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "MOCKLLM_", "OLLAMA_")
 MAX_VALUE = 512
 PHASE_KEYS = ("1", "2", "3", "4", "5", "6")
-COMBO_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}/[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,79}$")  # provider_id/model
+# provider_id/model: exactly what app/providers.py accepts for each half (an id never contains "/").
+COMBO_RE = re.compile(ID_RE.pattern.removesuffix("$") + "/" + MODEL_NAME_RE.pattern.removeprefix("^"))
 
 DEFAULT = {"default": "default", "profiles": {"default": {"enabled": True, "env": {}, "phase_env": {}, "phase_models": {}}}}
 
@@ -49,6 +51,8 @@ def _check_env(env, name: str) -> dict:
     return dict(env)
 
 
+# Not a setting: tells the runner which stored key an Anthropic pick needs (apikeys.for_model).
+ANTHROPIC_KEY_FROM = "CODECOME_ANTHROPIC_KEY_NAME"
 LEGACY_COMBOS = {"mock/mock": "mock/mockmodel"}  # the mock's model id was wrong in 1.2 development builds
 
 
@@ -59,7 +63,7 @@ def _check_phase_models(pm, name: str) -> dict:
     for k, v in pm.items():
         if v is None:
             continue
-        if not isinstance(v, str) or not COMBO_RE.match(v):
+        if not isinstance(v, str) or not COMBO_RE.fullmatch(v):
             raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=k)
         out[k] = LEGACY_COMBOS.get(v, v)
     return out
@@ -163,7 +167,7 @@ class Profiles:
         if name not in d["profiles"]:
             raise ProfileError("profile_not_found")
         if combo is not None:
-            if not COMBO_RE.match(combo):
+            if not COMBO_RE.fullmatch(combo):
                 raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=phase)
             if self.providers is not None:
                 pid, _, mname = combo.partition("/")
@@ -176,6 +180,20 @@ class Profiles:
             pm[phase] = combo
         d["profiles"][name] = {**d["profiles"][name], "phase_models": pm}
         self._write(_validate(d))
+
+    def forget_models(self, provider_id: str, model: str | None = None) -> None:
+        """A provider (or one of its models) was removed: clear every phase that picked it, so no
+        profile keeps pointing at something that cannot be launched."""
+        d = self.base()
+        changed = False
+        for p in d["profiles"].values():
+            for phase, combo in list(p["phase_models"].items()):
+                pid, _, mname = combo.partition("/")
+                if pid == provider_id and model in (None, mname):
+                    del p["phase_models"][phase]
+                    changed = True
+        if changed:
+            self._write(_validate(d))
 
     def rename_profile(self, old_name: str, new_name: str, user: str = "system") -> None:
         """Rename a profile in place, keeping its env/phase_env/phase_models. Best-effort carries
@@ -237,7 +255,7 @@ class Profiles:
         if model is None:
             return None
         model = LEGACY_COMBOS.get(model, model)
-        if not isinstance(model, str) or not COMBO_RE.match(model) or self.providers is None:
+        if not isinstance(model, str) or not COMBO_RE.fullmatch(model) or self.providers is None:
             raise ProfileError("model_not_found")
         pid, _, mname = model.partition("/")
         if not any(m["provider_id"] == pid and m["model"] == mname for m in self.providers.enabled_models()):
@@ -257,4 +275,7 @@ class Profiles:
             self.check_model(combo, action or "")
             pid, _, mname = combo.partition("/")
             out["CODECOME_MODEL"] = self.providers.model_id(pid, mname)
+            key = self.providers.anthropic_key_name(pid)
+            if key:
+                out[ANTHROPIC_KEY_FROM] = key
         return out

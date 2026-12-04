@@ -112,6 +112,17 @@ def delete_key(path: Path, name: str) -> bool:
     return True
 
 
+def for_model(env: dict[str, str], key_name: str | None) -> None:
+    """opencode only reads Anthropic's key from ANTHROPIC_API_KEY, while Settings stores it under the
+    provider's own name: hand it over for an Anthropic model. The one set in the web wins; without
+    one, whatever ANTHROPIC_API_KEY already was (worker.env) stays."""
+    if not env.get("CODECOME_MODEL", "").startswith("anthropic/"):
+        return
+    value = env.get(key_name or provider_key_name("anthropic"))
+    if value:
+        env["ANTHROPIC_API_KEY"] = value
+
+
 def env_for_launch(path: Path) -> dict[str, str]:
     """Read fresh at every job launch (app/runner.py) - no worker restart needed to pick up a
     change, unlike the old EnvironmentFile-at-systemd-start approach."""

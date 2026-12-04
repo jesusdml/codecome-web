@@ -292,7 +292,7 @@
   .modelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13.5px; }
   .modelrow.off { opacity:.55; }
   .modelform { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:flex-end; }
-  .modelform input[type=text] { font:13.5px/1.4 var(--sans); color:var(--fg); background:var(--card);
+  .modelform input[type=text], .modelform input[type=number] { font:13.5px/1.4 var(--sans); color:var(--fg); background:var(--card);
     border:1px solid var(--line); border-radius:7px; padding:4px 7px; }
   .profileblock { border-top:1px solid var(--line); padding:12px 0; }
   .profileblock .phdr { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
@@ -469,6 +469,9 @@
   .assumebox .why { margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .modalbg { position:fixed; inset:0; z-index:50; background:rgba(8,10,14,.55); display:flex; align-items:center; justify-content:center; padding:16px; }
   .modal { width:min(560px,100%); background:var(--bg); color:var(--fg); border-radius:var(--r-lg); box-shadow:var(--shadow-2); padding:18px 20px; border:1px solid var(--line); }
+  .modal.wide { width:min(760px,100%); max-height:90vh; overflow:auto; }
+  .notesbox { max-height:34vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:2px 14px; }
+  pre.cmdline { font:13px/1.5 var(--mono); border:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
   .modal h3 { margin:0 0 6px; font-size:18px; font-weight:800; }
   .modal textarea { display:block; width:100%; margin-top:6px; font:14px/1.5 var(--sans); color:var(--fg); background:var(--card);
     border:1px solid var(--line-2); border-radius:var(--r-md); padding:8px 10px; resize:vertical; }

@@ -18,6 +18,7 @@ from .gates import PLACEHOLDERS, src_has_code
 from .runner import MaintError
 from .safe_extract import SKIPPED_SHOWN, ExtractError, extract, is_agent_file
 from .apikeys import ApiKeyError
+from .docs import DocError, md_tree
 
 UPLOAD_ERRORS_KEEP = ("bad_password", "password_required")  # the user can retry with the same file
 
@@ -80,6 +81,23 @@ def make_discover_handler(api_keys_path: Path, providers):
     return discover_models
 
 
+def check_update(job: dict, secret, log) -> dict:
+    """Asks GitHub for the latest release (app/updates.py). Reads only: nothing is downloaded."""
+    from . import updates
+    try:
+        rel = updates.latest_release()
+    except updates.UpdateError as e:
+        if e.detail:
+            log(f"update check: {e.detail}")
+        raise MaintError(e.code)
+    try:
+        tree = md_tree(rel["notes"])
+    except DocError:
+        tree = [{"t": "pre", "c": [rel["notes"]]}]
+    log(f"latest release: {rel['latest']} ({rel['published']})")
+    return {"latest": rel["latest"], "published": rel["published"], "tree": tree}
+
+
 def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None, usage=None,
                   api_keys_path: Path | None = None, providers=None, ledger=None) -> dict:
     """`store` = archive directory, `db` = JobDB, `usage(job_ids)` = (USD, models, tokens) from the
@@ -135,7 +153,7 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
         return {"kind": rep.kind, "files": rep.files, "dirs": rep.dirs, "bytes": rep.bytes, "stripped": rep.stripped,
                 "project": project, "skipped": rep.skipped[:SKIPPED_SHOWN], "skipped_count": len(rep.skipped)}
 
-    handlers = {"upload": upload}
+    handlers = {"upload": upload, "check_update": check_update}
     if store is not None and db is not None:
         from .archive import make_archive_handler, make_rescue_handler
         handlers["archive"] = make_archive_handler(root, data, store, db, usage, ledger)

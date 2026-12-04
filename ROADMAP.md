@@ -22,6 +22,9 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   download and covers every address of the host in the certificate.
 - **v1.2.2** — Files an AI agent would take as orders are kept out of the audited code; the installer
   ends with a health check (and does opencode's slow first start); Python 3.11 is enough.
+- **v1.2.3** — Local models and the Anthropic key set in Settings reach opencode; changes to providers
+  and models are carried everywhere; Settings shows the version and checks for updates; one-line
+  install (`get.sh`).
 
 ## Still planned — Administration
 

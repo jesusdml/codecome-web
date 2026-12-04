@@ -18,7 +18,9 @@ import re
 from pathlib import Path
 
 MAX_CFG = 256 * 1024
-PROVIDER_ID_RE = re.compile(r"^ccw-[a-z][a-z0-9_-]{0,23}$")  # "ccw-" marks it as managed by us,
+DEFAULT_CONTEXT = 65536  # the minimum the web asks of a local model (Settings, README)
+DEFAULT_OUTPUT = 4096
+PROVIDER_ID_RE = re.compile(r"^ccw-[a-z0-9][a-z0-9_-]{0,23}$")  # "ccw-" marks it as managed by us,
 # never collides with a hand-written provider id like "local-ollama"
 
 
@@ -72,16 +74,61 @@ def write_provider(path: Path, profile_name: str, *, base_url: str, label: str,
     creating a duplicate - returns the provider id that ended up owning that base_url."""
     data = _read(path)
     providers = data["provider"]
-    for pid, p in providers.items():
-        if isinstance(p, dict) and (p.get("options") or {}).get("baseURL") == base_url:
-            return pid
     pid = provider_id_for(profile_name)
-    options = {"baseURL": base_url}
+    for other, p in providers.items():
+        # Our own entry is re-written below (a new name or key must reach it); anyone else's is reused as is.
+        if other != pid and isinstance(p, dict) and (p.get("options") or {}).get("baseURL") == base_url:
+            return other
+    previous = providers.get(pid) if isinstance(providers.get(pid), dict) else {}
+    options = {**(previous.get("options") or {}), "baseURL": base_url}  # e.g. hand-added timeouts stay
     if api_key_env:
         options["apiKey"] = f"{{env:{api_key_env}}}"
-    providers[pid] = {"npm": "@ai-sdk/openai-compatible", "name": label, "options": options, "models": {}}
+    models = previous.get("models")  # re-writing our entry keeps the models it already lists
+    providers[pid] = {"npm": "@ai-sdk/openai-compatible", "name": label, "options": options,
+                      "models": models if isinstance(models, dict) else {}}
     _write(path, data)
     return pid
+
+
+def limit_for(context: int) -> dict:
+    return {"context": context, "output": min(DEFAULT_OUTPUT, context // 2)}  # opencode wants both
+
+
+def add_model(path: Path, provider_id: str, model: str, context: int | None = None) -> bool:
+    """List `model` under an existing provider entry. opencode keeps its own list of models per
+    custom provider and refuses any other ("Unexpected server error"), whatever the endpoint serves.
+
+    Without `context` an entry that is already there is left exactly as it is (it may have been
+    tuned by hand); with it, only its limit is changed. True if the file was written."""
+    data = _read(path)
+    prov = data["provider"].get(provider_id)
+    if not isinstance(prov, dict):
+        return False  # a native provider, or one defined elsewhere (e.g. in CodeCome's own file)
+    models = prov.setdefault("models", {})
+    if not isinstance(models, dict):
+        raise OpencodeCfgError("opencode_cfg_invalid")
+    entry = models.get(model)
+    if entry is None:
+        models[model] = {"limit": limit_for(context or DEFAULT_CONTEXT)}
+    elif context is not None and isinstance(entry, dict) and (entry.get("limit") or {}).get("context") != context:
+        entry["limit"] = limit_for(context)
+    else:
+        return False
+    _write(path, data)
+    return True
+
+
+def remove_model(path: Path, provider_id: str, model: str) -> bool:
+    """Only from the providers we created: a hand-written entry stays as its author left it."""
+    if not PROVIDER_ID_RE.match(provider_id):
+        return False
+    data = _read(path)
+    prov = data["provider"].get(provider_id)
+    if not isinstance(prov, dict) or model not in (prov.get("models") or {}):
+        return False
+    del prov["models"][model]
+    _write(path, data)
+    return True
 
 
 def remove_provider(path: Path, provider_id: str) -> bool:

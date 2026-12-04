@@ -11,7 +11,7 @@ TEMPLATES = sorted((ROOT / "deploy/templates").glob("*.service.in"))
 
 
 def test_scripts_parse():
-    for s in ("install.sh", "uninstall.sh", "deploy/tls-setup.sh", "deploy/check.sh"):
+    for s in ("install.sh", "uninstall.sh", "get.sh", "deploy/tls-setup.sh", "deploy/check.sh"):
         assert subprocess.run(["bash", "-n", str(ROOT / s)]).returncode == 0, s
 
 

@@ -70,17 +70,42 @@ on Anthropic and local models; the vulnerabilities it found have since been fixe
   model needs neither.
   - **Going local-only?** Phases 1-3 (recon, hypotheses, counter-analysis) are mostly reading and
     summarizing - a small model (around 8-9B, quantized) can be enough, if slow on CPU. Phases 4-5
-    (validation, exploit) need a model confident with sustained tool-use/agentic loops and a
-    generous context window (prompts routinely pass 15-20k tokens with evidence attached) - a
+    (validation, exploit) need a model confident with sustained tool-use/agentic loops (prompts
+    routinely pass 15-20k tokens with evidence attached) - a
     model too small for that will not just be slower, it may simply fail to finish the job. As a
     rough floor: 8GB+ of VRAM (or unified memory) for an 8-9B model at Q4 quantization, more for
     anything larger; a GPU helps a lot but CPU-only works, just much slower (tens of minutes per
-    phase instead of a few). Ollama gives new models a small context window: make a tag with a
-    larger one (32k or more). However much you have, test with a throwaway audit first.
+    phase instead of a few). However much you have, test with a throwaway audit first.
+  - **Local models: 64K of context at least.** Ollama gives new models a much smaller window: make a
+    tag with a larger one and give that size in *Settings* when adding the model. The figure there only
+    tells opencode what to expect, it does not enlarge anything on the server; `ollama ps` shows what
+    is really served. A larger window also takes more memory.
 
 ## Install
 
-From the unpacked source tree:
+The latest release, in one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jesusdml/codecome-web/main/get.sh | sudo bash
+```
+
+Rather read it before running it as root (a good habit):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jesusdml/codecome-web/main/get.sh
+```
+
+```bash
+less get.sh
+```
+
+```bash
+sudo bash get.sh
+```
+
+It downloads that release's source and runs its `install.sh`; add `--tag vX.Y.Z` for another release.
+What you trust is HTTPS and this GitHub repository (releases are not signed yet). Or, from an unpacked
+source tree:
 
 ```bash
 sudo ./install.sh
@@ -103,7 +128,9 @@ piece (which also does opencode's slow first-time setup, so the first audit does
 It prints the URLs and the CA's fingerprints at the end.
 
 - **Check it at any time:** `sudo /opt/codecome-web/deploy/check.sh`.
-- **Re-running it upgrades** the installation (it remembers the answers in a manifest).
+- **Re-running it upgrades** the installation (it remembers the answers in a manifest): the same
+  one-line command does it. *Settings → Version* tells an administrator when there is a new release
+  (only when asked: nothing is looked up by itself).
 - **Non-interactive:** `sudo ./install.sh --yes --admin NAME --admin-password-file FILE [options]`.
   Downloads and third-party installers are never implied by `--yes` alone: add `--install-codecome`,
   `--install-opencode` and/or `--install-codeql`. See `./install.sh --help` for every option.

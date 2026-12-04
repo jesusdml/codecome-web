@@ -46,6 +46,7 @@ def test_no_private_names_or_addresses():
             continue
         for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             line = line.replace("SPDX-FileCopyrightText: 2026 @jesusdml", "").replace("Copyright (C) 2026 @jesusdml", "")
+            line = line.replace("jesusdml/codecome-web", "")  # the public repository: get.sh and the update check
             if PRIVATE.search(line):
                 hits.append(f"{rel}:{i}: {line.strip()[:100]}")
     assert not hits, hits

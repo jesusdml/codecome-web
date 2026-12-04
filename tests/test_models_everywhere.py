@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 @jesusdml
+"""A change made in Settings reaches every place that needs it: opencode's own file (it refuses a model
+it does not list) and the name under which opencode reads Anthropic's key. Both failed up to 1.2.2."""
+import json
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from app import apikeys
+from app.profiles import ANTHROPIC_KEY_FROM, Profiles
+from app.providers import Providers
+from tools import mock_llm
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture()
+def pr(tmp_path):
+    return Providers(tmp_path / "providers.json")
+
+
+def oc(tmp_path):
+    return json.loads((tmp_path / "opencode.json").read_text())["provider"]
+
+
+def lab(pr, url="http://gpu.test:11434/v1", **kw):
+    return pr.write_provider("Lab", kind="local", label="Lab", base_url=url, **kw)["opencode_provider_id"]
+
+
+def test_a_model_added_in_settings_is_listed_for_opencode(pr, tmp_path):
+    pid = lab(pr)
+    pr.set_model("Lab", "small:32k")
+    assert oc(tmp_path)[pid]["models"]["small:32k"] == {"limit": {"context": 65536, "output": 4096}}
+    pr.set_model("Lab", "small:32k", context=8192)
+    assert oc(tmp_path)[pid]["models"]["small:32k"]["limit"] == {"context": 8192, "output": 4096}
+    pr.set_model("Lab", "small:32k", enabled=False)  # switching it off keeps what was set
+    assert oc(tmp_path)[pid]["models"]["small:32k"]["limit"]["context"] == 8192
+    pr.remove_model("Lab", "small:32k")
+    assert oc(tmp_path)[pid]["models"] == {}
+
+
+def test_a_hand_written_entry_is_added_to_but_never_taken_from(pr, tmp_path):
+    (tmp_path / "opencode.json").write_text(json.dumps({"provider": {"mine": {
+        "options": {"baseURL": "http://gpu.test:11434/v1", "timeout": 5},
+        "models": {"tuned": {"limit": {"context": 111111, "output": 7}}}}}}))
+    assert lab(pr) == "mine"
+    pr.set_model("Lab", "tuned")
+    pr.set_model("Lab", "new")
+    assert oc(tmp_path)["mine"]["models"]["tuned"]["limit"] == {"context": 111111, "output": 7}
+    assert "new" in oc(tmp_path)["mine"]["models"]
+    pr.remove_model("Lab", "tuned")
+    pr.delete_provider("Lab")
+    assert "tuned" in oc(tmp_path)["mine"]["models"] and oc(tmp_path)["mine"]["options"]["timeout"] == 5
+
+
+def test_an_installation_without_them_is_repaired(pr, tmp_path):
+    pid = lab(pr)
+    pr.set_model("Lab", "a")
+    pr.set_model("Lab", "b")
+    d = json.loads((tmp_path / "opencode.json").read_text())
+    d["provider"][pid]["models"] = {}  # what 1.2.2 left
+    (tmp_path / "opencode.json").write_text(json.dumps(d))
+    assert pr.sync_opencode() == [f"{pid}/a", f"{pid}/b"]
+    assert pr.sync_opencode() == []
+
+
+def test_editing_a_provider_reaches_opencode_and_keeps_the_rest(pr, tmp_path):
+    pid = lab(pr)
+    pr.set_model("Lab", "a", context=16384)
+    lab(pr, url="http://other.test/v1", has_api_key=True)
+    entry = oc(tmp_path)[pid]
+    assert entry["options"] == {"baseURL": "http://other.test/v1", "apiKey": "{env:CCW_LAB_API_KEY}"}
+    assert entry["models"]["a"]["limit"]["context"] == 16384
+    lab(pr, url="http://other.test/v1")  # edited again with the key field blank
+    assert oc(tmp_path)[pid]["options"]["apiKey"] == "{env:CCW_LAB_API_KEY}"
+    assert pr.admin_view()["providers"][-1]["has_api_key"]
+
+
+def test_deleting_a_provider_removes_its_entry(pr, tmp_path):
+    pid = lab(pr)
+    pr.set_model("Lab", "a")
+    pr.delete_provider("Lab")
+    assert pid not in oc(tmp_path)
+
+
+def test_the_web_key_of_the_chosen_anthropic_provider_reaches_opencode(pr, tmp_path):
+    pr.write_provider("Team A", kind="anthropic", label="A", base_url=None, has_api_key=True)
+    pr.set_model("Team A", "claude-x")
+    profiles = Profiles(tmp_path / "profiles.json", providers=pr)
+    profiles.write_profile("p")
+    profiles.set_phase_model("p", "1", "Team A/claude-x")
+    env = profiles.env("p", "phase-1")
+    assert env[ANTHROPIC_KEY_FROM] == "CCW_TEAM_A_API_KEY"
+    launch = {**env, "CCW_TEAM_A_API_KEY": "web", "ANTHROPIC_API_KEY": "from-worker-env"}
+    apikeys.for_model(launch, launch.pop(ANTHROPIC_KEY_FROM))
+    assert launch["ANTHROPIC_API_KEY"] == "web"
+    untouched = {"CODECOME_MODEL": "anthropic/claude-x", "ANTHROPIC_API_KEY": "from-worker-env"}
+    apikeys.for_model(untouched, None)
+    assert untouched["ANTHROPIC_API_KEY"] == "from-worker-env"
+    other = {"CODECOME_MODEL": "ccw-lab/m", "CCW_ANTHROPIC_API_KEY": "web"}
+    apikeys.for_model(other, None)
+    assert "ANTHROPIC_API_KEY" not in other
+
+
+@pytest.mark.skipif(not shutil.which("opencode"), reason="opencode is not on PATH")
+def test_real_opencode_runs_a_model_added_only_from_settings(pr, tmp_path):
+    srv = mock_llm.serve(REPO / "config" / "mock" / "phase1.json", port=0, quiet=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        pid = lab(pr, url=f"http://127.0.0.1:{srv.server_address[1]}/v1")
+        pr.set_model("Lab", "bugfinder:32k")
+        for d in ("home", "empty"):
+            (tmp_path / d).mkdir()
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin:" + str(Path(shutil.which("opencode")).parent),
+               "HOME": str(tmp_path / "home"), "OPENCODE_CONFIG": str(tmp_path / "opencode.json"),
+               "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
+        r = subprocess.run(["opencode", "run", "--pure", "--format", "json", "--model", f"{pid}/bugfinder:32k",
+                            "--title", "t", "hello"], cwd=tmp_path / "empty", env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=90)
+        assert r.returncode == 0 and '"type":"text"' in r.stdout, r.stdout + r.stderr
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_provider_whose_name_starts_with_a_digit_is_cleaned_up_too(pr, tmp_path):
+    pid = pr.write_provider("4090 box", kind="local", label="x", base_url="http://gpu.test/v1")["opencode_provider_id"]
+    pr.set_model("4090 box", "a")
+    pr.remove_model("4090 box", "a")
+    assert oc(tmp_path)[pid]["models"] == {}
+    pr.delete_provider("4090 box")
+    assert pid not in oc(tmp_path)

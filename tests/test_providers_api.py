@@ -10,6 +10,7 @@ from app import main
 from app.auth import Auth, hash_password
 from app.itemdb import ItemDB
 from app.jobs import JobDB
+from app.profiles import Profiles
 from app.providers import Providers
 from tests.test_api import FIX, PW
 
@@ -120,3 +121,28 @@ def test_provider_api_key_travels_as_a_one_shot_secret(c, monkeypatch, tmp_path)
               for j in main.jobs.list_jobs(None))
     oc = json.loads((tmp_path / "providers.json").with_name("opencode.json").read_text())
     assert oc["provider"]["ccw-cloud1"]["options"]["apiKey"] == "{env:CCW_CLOUD1_API_KEY}"
+
+
+def test_removing_a_model_or_provider_unassigns_the_profile_phases_that_used_it(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "profiles", Profiles(tmp_path / "profiles.json", providers=main.providers))
+    monkeypatch.setattr(main, "SECRETS_DIR", tmp_path / "secrets")
+    pid = "Portátil de Ana"  # free-form names must be assignable too, however long
+    long = "m" * 60 + ":32k"
+    assert c.put(f"/api/settings/providers/{pid}", json={"kind": "local", "label": "x",
+                                                        "base_url": "http://gpu.test/v1"}).status_code == 201
+    for m in ("a", long):
+        assert c.put(f"/api/settings/providers/{pid}/models", json={"name": m}).status_code == 201
+    name = "A profile with a rather long name"
+    assert c.put(f"/api/settings/profiles/{name}", json={"create": True}).status_code == 201
+    for phase, m in (("1", "a"), ("2", long)):
+        r = c.put(f"/api/settings/profiles/{name}/phases/{phase}", json={"model": f"{pid}/{m}"})
+        assert r.status_code == 201, r.text
+
+    def picks(r):
+        return next(p for p in r.json()["profiles"] if p["name"] == name)["phase_models"]
+
+    r = c.request("DELETE", f"/api/settings/providers/{pid}/models", json={"name": "a"})
+    assert picks(r) == {"2": f"{pid}/{long}"}
+    assert picks(c.delete(f"/api/settings/providers/{pid}")) == {}
+    job = c.post("/api/jobs", json={"action": "phase-1", "profile": name})
+    assert job.status_code != 422  # a long profile name is not refused by the request itself

@@ -22,7 +22,7 @@ ACTIONS = tuple(f"phase-{i}" for i in range(1, 7))
 # Maintenance jobs (v1.1): file work on the workspace done by the worker in Python, never `make`.
 # Exclusive: one may only start with nothing else active, and no phase starts while one is active.
 MAINT_ACTIONS = ("archive", "rescue", "upload", "reset", "delete_archive", "set_api_key", "delete_api_key",
-                 "discover_models")
+                 "discover_models", "check_update")
 TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # archive id / upload id
 # Per-finding phases: the status the finding must be in to launch them.
 NEEDS_FINDING = {"phase-4": "PENDING", "phase-5": "CONFIRMED"}
@@ -219,6 +219,13 @@ class JobDB:
     def set_result(self, job_id: int, result: dict) -> None:
         with self._conn() as c:
             c.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(result), job_id))
+
+    def last_result(self, action: str) -> tuple[dict, float] | None:
+        """(result, when) of the last successful job of that kind, archived audits included."""
+        with self._conn() as c:
+            row = c.execute("SELECT result, finished_at FROM jobs WHERE action=? AND status='done' AND result IS NOT NULL "
+                            "ORDER BY id DESC LIMIT 1", (action,)).fetchone()
+        return (json.loads(row["result"]), row["finished_at"]) if row else None
 
     # ---------- archive / rescue bookkeeping (worker) ----------
     def tag_audit(self, archive_id: str, *, maintenance: bool = False) -> int:

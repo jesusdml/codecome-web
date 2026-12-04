@@ -6,6 +6,7 @@ import { api, post, follow } from "/static/js/api.js";
 import { t, errText } from "/static/js/i18n.js";
 import { profileName } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
+import { VersionCard } from "/static/js/components/VersionCard.js";
 
 const PH = ["1", "2", "3", "4", "5", "6"];
 const phTitle = k => `${k} · ${t(`phase.${k}.title`)}`;
@@ -89,14 +90,15 @@ function ProviderForm({ editing, onDone, onCancel }) {
   </form>`;
 }
 
-function ModelForm({ providerId, onDone }) {
+function ModelForm({ providerId, local, onDone }) {
+  const [context, setContext] = useState("65536");
   const [name, setName] = useState(""), [label, setLabel] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const add = async e => {
     e.preventDefault();
     setErr(""); setBusy(true);
     try {
       await api(`/api/settings/providers/${providerId}/models`, { method: "PUT",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, label: label || name }) });
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, ...(label ? { label } : {}), ...(local && context ? { context: Number(context) } : {}) }) });
       setName(""); setLabel(""); onDone();
     } catch (x) { setErr(x.message); }
     setBusy(false);
@@ -106,7 +108,10 @@ function ModelForm({ providerId, onDone }) {
       placeholder="llama3.1:8b" onInput=${e => setName(e.target.value)} /></label>
     <label class="small">${t("providers.model_label")}<input type="text" value=${label}
       placeholder="Llama 3.1 8B" onInput=${e => setLabel(e.target.value)} /></label>
+    ${local && html`<label class="small">${t("providers.context")}<input type="number" value=${context} min="1024" max="2000000"
+      step="1" onInput=${e => setContext(e.target.value)} /></label>`}
     <button class="btn small primary" disabled=${busy || !name}>${t("providers.model_add")}</button>
+    ${local && html`<p class="small mut">${t("providers.context_hint")}</p>`}
     ${err && html`<div class="c-bad small">${err}</div>`}
   </form>`;
 }
@@ -132,11 +137,15 @@ function DiscoverModels({ provider, onDone }) {
   };
   const add = async () => {
     setBusy(true);
-    for (const m of found.filter(x => picked.has(x.id))) {
-      await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: m.id, label: m.label }) });
-    }
-    setFound(null); setBusy(false); onDone();
+    setErr("");
+    try {
+      for (const m of found.filter(x => picked.has(x.id))) {
+        await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: m.id, label: (m.label || m.id).slice(0, 60) }) });
+      }
+      setFound(null);
+    } catch (x) { setErr(x.message); }
+    setBusy(false); onDone();
   };
   const toggle = id => setPicked(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   return html`<div class="discoverbox">
@@ -182,7 +191,7 @@ function ProviderModels({ provider, editable, onDone }) {
       </div>`)}
     </div>
     ${editable && html`<${DiscoverModels} provider=${provider} onDone=${onDone} />`}
-    ${editable && html`<${ModelForm} providerId=${provider.id} onDone=${onDone} />`}
+    ${editable && html`<${ModelForm} providerId=${provider.id} local=${provider.kind === "local"} onDone=${onDone} />`}
   </div>`;
 }
 
@@ -448,7 +457,7 @@ export function Settings() {
 
     <p class="small mut">${t("settings.moved")} <a href="#/archive">${t("tab.archive")}</a> · <a href="#/">${t("report.back")}</a></p>
 
-    <p class="small mut">${t("about.version", { version: d.version })}</p>
+    ${d.can_edit ? html`<${VersionCard} />` : html`<p class="small mut">${t("about.version", { version: d.version })}</p>`}
 
     ${d.updated_by && html`<p class="small mut">${t("settings.updated", { who: d.updated_by, when: new Date(d.updated_at * 1000).toLocaleString() })}</p>`}
   </div>`;

@@ -14,7 +14,7 @@ from app.jobs import JobDB
 from app.maintenance import make_handlers
 from app.ledger import Ledger
 from app.profiles import Profiles
-from app.providers import Providers
+from app.providers import Providers, ProviderError
 from app.settings import Settings
 from app.runner import Runner, work_loop
 from app.safe_extract import cleanup_staging
@@ -40,6 +40,12 @@ if __name__ == "__main__":
                         providers=providers)  # resolves a phase's model pick into CODECOME_MODEL
     ledger = Ledger(DATA / "ledger.db")
     ledger.load_prices(Path(os.environ.get("CODECOME_PRICES", Path(__file__).resolve().parent / "config" / "prices.json")))
+    # opencode refuses a model it does not list: add any that Settings knows and it does not.
+    try:
+        for name in providers.sync_opencode():
+            print(f"opencode.json: added {name}", flush=True)
+    except ProviderError as e:
+        print(f"providers: {e.code}", flush=True)
     # Leftovers of a crash: secrets of jobs that never ran, half-extracted staging dirs.
     oneshot.sweep(DATA / "secrets")
     cleanup_staging(ROOT)
