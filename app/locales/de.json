@@ -706,6 +706,7 @@
  "upload.extracting": "Wird auf dem Server geprüft und entpackt …",
  "upload.failed": "Das Entpacken wurde nicht abgeschlossen.",
  "upload.hint": "Lade den zu prüfenden Quellcode nach src/ hoch. Nur .tar.gz-, .tgz- oder .zip-Dateien.",
+ "upload.left_out": "Nicht nach src/ kopiert ({count}): Der KI-Agent hätte sie als Anweisungen behandelt, nicht als zu prüfenden Code.",
  "upload.named": "Neues Audit: {name}.",
  "upload.net_error": "Der Upload wurde unterbrochen (Netzwerk).",
  "upload.password": "Zip-Passwort (nur falls vorhanden)",

@@ -30,7 +30,7 @@ Please give a reasonable time to ship a fix before disclosing details publicly.
 
 ## Supported versions
 
-Only the **latest release** (currently the 1.1.x line) receives security fixes. Upgrading is a
+Only the **latest release** (currently the 1.2.x line) receives security fixes. Upgrading is a
 re-run of `install.sh`.
 
 ## Scope

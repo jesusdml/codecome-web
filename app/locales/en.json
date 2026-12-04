@@ -706,6 +706,7 @@
  "upload.extracting": "Checking and extracting on the server…",
  "upload.failed": "The extraction did not finish.",
  "upload.hint": "Upload the source to audit into src/. Only .tar.gz, .tgz or .zip files.",
+ "upload.left_out": "Left out of src/ ({count}): the AI agent would have taken them as orders, not as code to audit.",
  "upload.named": "New audit: {name}.",
  "upload.net_error": "The upload was interrupted (network).",
  "upload.password": "Zip password (only if it has one)",

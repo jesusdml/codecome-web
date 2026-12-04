@@ -706,6 +706,7 @@
  "upload.extracting": "Comprovant i extraient al servidor…",
  "upload.failed": "L'extracció no ha acabat.",
  "upload.hint": "Puja a src/ el codi que s’ha d’auditar. Només fitxers .tar.gz, .tgz o .zip.",
+ "upload.left_out": "No s'han copiat a src/ ({count}): l'agent d'IA els hauria pres com a ordres, no com a codi per auditar.",
  "upload.named": "Nova auditoria: {name}.",
  "upload.net_error": "La pujada s'ha interromput (xarxa).",
  "upload.password": "Contrasenya del zip (només si en té)",

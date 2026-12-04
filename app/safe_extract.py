@@ -10,6 +10,8 @@ Rules:
 - names: relative, `/`-separated, no `..`, no drive letters, no backslashes, no NUL, bounded
   length and depth; a leading `./` is allowed; duplicates and file/dir clashes are rejected;
 - only regular files and directories: symlinks, hard links, devices and FIFOs are rejected;
+- files an AI agent reads as ORDERS (see `is_agent_file`) can be left out by the caller: they are
+  checked like any other entry but never written, and listed in the report;
 - modes are ours (0644, or 0755 if any exec bit was set; dirs 0755), never setuid/setgid/sticky;
   the owner is whoever runs this (the worker);
 - caps on entry count, file size, total size and compression ratio (zip bombs), enforced on the
@@ -29,7 +31,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Iterable
+from typing import BinaryIO, Callable, Iterable
 
 STAGING_PREFIX = ".ccw-staging-"
 CHUNK = 1 << 16
@@ -65,6 +67,7 @@ class Report:
     bytes: int = 0
     stripped: str | None = None
     roots: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # entries left out on purpose (untrusted names)
 
 
 def detect(path: Path) -> str:
@@ -84,6 +87,21 @@ _DRIVE = re.compile(r"^[A-Za-z]:")
 # tool later runs inside src/ (e.g. git core.fsmonitor / hooksPath / filter.*.smudge). Reject any
 # entry that contains such a component. (CC-0003)
 _VCS_METADATA = frozenset({".git", ".hg", ".svn", ".bzr"})
+
+
+# opencode loads these as INSTRUCTIONS when the agent reads a file next to or below them, so code
+# under audit could tell the model what not to report. Verified with opencode 1.19.6 (2026-12-04):
+# AGENTS.md, CLAUDE.md, CONTEXT.md. The rest are its project config (and Claude Code's), left out as
+# a precaution; names are matched ignoring case for the same reason.
+_AGENT_FILES = frozenset({"agents.md", "claude.md", "context.md", "opencode.json", "opencode.jsonc"})
+_AGENT_DIRS = frozenset({".claude", ".opencode"})
+SKIPPED_SHOWN = 20
+
+
+def is_agent_file(parts: tuple[str, ...]) -> bool:
+    """Would the AI agent take this entry (components relative to src/) as orders or configuration?"""
+    return bool(parts) and (parts[-1].casefold() in _AGENT_FILES
+                            or any(p.casefold() in _AGENT_DIRS for p in parts))
 
 
 def clean_name(raw: str, limits: Limits) -> tuple[str, ...]:
@@ -267,7 +285,8 @@ class _Staging:
 
 
 def extract(archive: Path, dest: Path, *, password: bytes | None = None, limits: Limits = Limits(),
-            strip_root: bool = False, roots: Iterable[str] | None = None) -> Report:
+            strip_root: bool = False, roots: Iterable[str] | None = None,
+            skip: Callable[[tuple[str, ...]], bool] | None = None) -> Report:
     """Extract the archive FILE into `dest` (which must not exist yet). Two passes: validate
     every entry first, then write. Raises ExtractError; on error nothing is left behind."""
     kind = detect(archive)
@@ -275,9 +294,9 @@ def extract(archive: Path, dest: Path, *, password: bytes | None = None, limits:
     stg = _Staging(dest)
     try:
         if kind == "zip":
-            rep = _extract_zip(archive, stg.path, password, limits, strip_root, roots, compressed)
+            rep = _extract_zip(archive, stg.path, password, limits, strip_root, roots, compressed, skip)
         else:
-            rep = _extract_tgz(archive, stg.path, limits, strip_root, roots, compressed)
+            rep = _extract_tgz(archive, stg.path, limits, strip_root, roots, compressed, skip)
         stg.commit()
         return rep
     except BaseException:
@@ -314,7 +333,7 @@ def extract_tar_stream(stream: BinaryIO, dest: Path, *, limits: Limits = Limits(
         raise
 
 
-def _extract_tgz(archive, staging, limits, strip_root, roots, compressed) -> Report:
+def _extract_tgz(archive, staging, limits, strip_root, roots, compressed, skip) -> Report:
     try:
         with tarfile.open(archive, mode="r:gz") as tf:
             entries = []
@@ -335,12 +354,12 @@ def _extract_tgz(archive, staging, limits, strip_root, roots, compressed) -> Rep
                 if len(entries) > limits.max_entries:
                     raise ExtractError("too_many_entries")
             return _write_all(entries, staging, limits, strip_root, roots, compressed, "tgz",
-                              lambda e: tf.extractfile(e.ref))
+                              lambda e: tf.extractfile(e.ref), skip)
     except (tarfile.TarError, EOFError, zlib.error) as ex:
         raise ExtractError("corrupt", type(ex).__name__)
 
 
-def _extract_zip(archive, staging, password, limits, strip_root, roots, compressed) -> Report:
+def _extract_zip(archive, staging, password, limits, strip_root, roots, compressed, skip) -> Report:
     try:
         with zipfile.ZipFile(archive) as zf:
             infos = zf.infolist()
@@ -362,7 +381,7 @@ def _extract_zip(archive, staging, password, limits, strip_root, roots, compress
                     raise ExtractError("bad_password") from ex
 
             try:
-                return _write_all(entries, staging, limits, strip_root, roots, compressed, "zip", opener)
+                return _write_all(entries, staging, limits, strip_root, roots, compressed, "zip", opener, skip)
             except (zipfile.BadZipFile, zlib.error, EOFError) as ex:
                 # ZipCrypto's 1-byte check lets ~1/256 wrong passwords through; then the CRC or the
                 # inflater fails on the garbage.
@@ -374,7 +393,7 @@ def _extract_zip(archive, staging, password, limits, strip_root, roots, compress
         raise ExtractError("unsupported_method", str(ex)[:200])
 
 
-def _write_all(entries, staging, limits, strip_root, roots, compressed, kind, opener) -> Report:
+def _write_all(entries, staging, limits, strip_root, roots, compressed, kind, opener, skip=None) -> Report:
     top = _strip(entries) if strip_root else None
     if top:
         entries = [e for e in entries if len(e.parts) > 1 or not e.is_dir]
@@ -384,13 +403,18 @@ def _write_all(entries, staging, limits, strip_root, roots, compressed, kind, op
     for e in entries:
         plan.add(e)
     w = _Writer(staging, limits, compressed)
+    skipped = []
     for e in entries:  # pass 2: write
-        if e.is_dir:
+        if skip and skip(e.parts):
+            if not e.is_dir:
+                skipped.append("/".join(e.parts))
+        elif e.is_dir:
             w.mkdir(e.parts)
         else:
             with opener(e) as f:
                 w.write(e.parts, f, e.exec_bit)
-    return Report(kind, w.files, w.dirs, w.report_bytes, top, sorted({p[0] for p in plan.files | plan.dirs}))
+    return Report(kind, w.files, w.dirs, w.report_bytes, top, sorted({p[0] for p in plan.files | plan.dirs}),
+                  sorted(skipped))
 
 
 def cleanup_staging(parent: Path) -> int:

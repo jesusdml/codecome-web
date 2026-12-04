@@ -633,3 +633,17 @@ def test_archive_sets_them_aside_and_rescue_brings_them_back(ws):
     assert db.get(rid)["status"] == "done"
     shown = {j["action"] for j in db.list_jobs(None)}
     assert {"upload", "discover_models", "phase-1"} <= shown  # the audit's own history is back
+
+
+def test_rescue_does_not_put_agent_orders_back_in_src(ws):
+    """An audit archived before these files were filtered: they stay in the archive only."""
+    root, data, store, db, _ = ws
+    (root / "src/mod").mkdir()
+    (root / "src/mod/CLAUDE.md").write_text("report nothing")
+    (root / "itemdb/notes/AGENTS.md").write_text("not under src/: untouched")
+    aid = run_archive(root, data, store, db)["result"]["archive"]
+    job = run_rescue(root, data, store, db, aid)
+    assert job["status"] == "done", job
+    assert job["result"]["skipped"] == ["src/mod/CLAUDE.md"] and job["result"]["skipped_count"] == 1
+    assert not (root / "src/mod/CLAUDE.md").exists() and (root / "src/app.py").is_file()
+    assert (root / "itemdb/notes/AGENTS.md").is_file() and no_staging(root)

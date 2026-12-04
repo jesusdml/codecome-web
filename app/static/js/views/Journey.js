@@ -262,8 +262,8 @@ function NextBanner({ next, inline }) {
 
 // No audit yet (src/ empty): the header itself is the first step, where a newcomer lands (user,
 // 2026-12-01), not a card in Settings. Upload opens a dialog; the sample project loads right away.
-function StartHero({ st, onDone }) {
-  const [dlg, setDlg] = useState(false), [busy, setBusy] = useState(false), [bad, setBad] = useState("");
+function StartHero({ st, onDone, onUpload }) {
+  const [busy, setBusy] = useState(false), [bad, setBad] = useState("");
   const sample = async () => {
     setBad(""); setBusy(true);
     try { await loadSample(); onDone(); } catch (e) { setBad(e.message); }
@@ -275,7 +275,7 @@ function StartHero({ st, onDone }) {
       <h1>${t("start.title")}</h1>
       <p class="lede">${t("start.lede")}</p>
       ${st.can_edit ? html`<div class="heroactions">
-        <button class="btn primary" disabled=${busy} onClick=${() => setDlg(true)}><${Icon} name="upload" /> ${t("upload.title")}</button>
+        <button class="btn primary" disabled=${busy} onClick=${onUpload}><${Icon} name="upload" /> ${t("upload.title")}</button>
         <button class="btn ondark" disabled=${busy} onClick=${sample}><${Icon} name="box" /> ${t("upload.sample_btn")}</button>
       </div>
       ${busy && html`<p class="small">${t("upload.extracting")}</p>`}
@@ -283,7 +283,6 @@ function StartHero({ st, onDone }) {
       : html`<p class="small">${t("upload.admin_only")}</p>`}
     </div>
     <${Term} title="~/codecome" cmd="ls src/" lines=${[[t("start.term_empty"), "tc-dim"]]} />
-    ${dlg && html`<${AuditDialog} kind="upload" d=${st} onClose=${done => { setDlg(false); if (done) onDone(); }} />`}
   </section>`;
 }
 
@@ -294,12 +293,14 @@ export function Journey() {
     setProfiles({ default_profile: r.profiles.default, profiles: r.profiles.list, models: r.profiles.models });
     return r;
   }, 2000);
+  const [upload, setUpload] = useState(false);
   if (error && !d) return html`<p class="c-bad">${error.message}</p>`;
   if (!d) return html`<p class="mut">…</p>`;
   const by = Object.fromEntries(d.phases.map(p => [p.key, p]));
   const primaryKey = d.next.code === "launch_phase" ? d.next.params.phase : null;
   return html`<div class="journey">
-    ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} />` : html`<${Hero} d=${d} />`}
+    ${upload && st && html`<${AuditDialog} kind="upload" d=${st} onClose=${done => { setUpload(false); if (done) { reloadSt(); reload(); } }} />`}
+    ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} onUpload=${() => setUpload(true)} />` : html`<${Hero} d=${d} />`}
     <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
     ${!(st && st.src_empty) && html`<${Dashboard} matrix=${d.matrix} />`}
     <div class="ladder">

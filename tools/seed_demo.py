@@ -8,7 +8,8 @@ Usage:
     .venv/bin/python tools/seed_demo.py DEMO_DIR --tools-from /path/to/CodeCome/tools
     .venv/bin/python tools/seed_demo.py DEMO_DIR --beat      # keep the demo "worker" and running job alive
 
-Then run the web with CODECOME_ROOT=DEMO_DIR/workspace CODECOME_DATA=DEMO_DIR/data.
+Then run the web with CODECOME_ROOT=DEMO_DIR/workspace CODECOME_DATA=DEMO_DIR/data and
+CODECOME_PROVIDERS / CODECOME_PROFILES pointing at DEMO_DIR/config (tools/run-demo.sh does all of it).
 `--beat` only writes heartbeats into the demo jobs.db; it never runs anything.
 """
 from __future__ import annotations
@@ -26,10 +27,16 @@ sys.path.insert(0, str(BASE))
 from app.jobs import JobDB  # noqa: E402
 from app.ledger import Ledger  # noqa: E402
 from app.phases import NOTES_1C  # noqa: E402
-from tools.build_mock_scenario import VULNS, finding_md  # noqa: E402
+from tools.build_mock_scenario import VULNS, cast_for, finding_md  # noqa: E402
 
 MODEL = "claude-sonnet-5-5"
-EXPLOIT_MODEL = "claude-opus-4-8"  # phase 5 runs on the more permissive model (profile phase_env)
+EXPLOIT_MODEL = "claude-opus-5-5"
+LOCAL_MODEL = "qwen3.5:27b-32k"
+LOCAL_PROVIDER = "local-ollama-gpu"  # the opencode provider id: the ledger prices it at zero (is_local)
+PROFILE = "Hybrid"  # the demo's active profile: local model for phases 1-3, Claude to prove and report
+# The model each phase runs on in the demo (ledger rows and the Hybrid profile agree).
+PHASE_MODEL = {"1": (LOCAL_PROVIDER, LOCAL_MODEL), "2": (LOCAL_PROVIDER, LOCAL_MODEL), "3": (LOCAL_PROVIDER, LOCAL_MODEL),
+               "4": ("anthropic", MODEL), "5": ("anthropic", EXPLOIT_MODEL), "6": ("anthropic", EXPLOIT_MODEL)}
 
 
 def w(root: Path, rel: str, text: str = "Demo content.\n") -> None:
@@ -58,6 +65,9 @@ def seed_workspace(ws: Path, tools_from: Path | None) -> None:
     shutil.copytree(BASE / "config" / "mock" / "sample-src", ws / "src")
     if tools_from:  # the real gate-check.py, so the gates in the demo are real
         shutil.copytree(tools_from, ws / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+        for f in (ws / "tools").rglob("*"):  # the web refuses a group/world-writable gate script (app/gates.py)
+            if not f.is_symlink():
+                f.chmod(f.stat().st_mode & ~0o022)
     w(ws, "codecome.yml", "project:\n  name: demo-shop\n")
     for n in ("target-profile.md", "build-model.md", "codeql-plan.yml", "sandbox-plan.md", *NOTES_1C):
         w(ws, f"itemdb/notes/{n}", f"# {n}\n\nDemo note.\n")
@@ -69,6 +79,7 @@ def seed_workspace(ws: Path, tools_from: Path | None) -> None:
     w(ws, f"itemdb/findings/EXPLOITED/{cmd['id']}-{cmd['slug']}.md", promoted(finding_md(cmd, validated=True), "EXPLOITED"))
     w(ws, f"itemdb/evidence/{cmd['id']}/README.md", "# Evidence (demo)\n")
     w(ws, f"itemdb/evidence/{cmd['id']}/exploits/poc.sh", "curl 'http://target/ping?host=127.0.0.1;id'\n")
+    w(ws, f"itemdb/evidence/{cmd['id']}/exploits/recordings/exploit.cast", cast_for(cmd))
     w(ws, f"itemdb/findings/CONFIRMED/{sqli['id']}-{sqli['slug']}.md", promoted(finding_md(sqli, validated=True), "CONFIRMED"))
     w(ws, f"itemdb/evidence/{sqli['id']}/README.md", "# Evidence (demo)\n")
     w(ws, f"itemdb/findings/PENDING/{trav['id']}-{trav['slug']}.md", finding_md(trav, reviewed=True))
@@ -87,6 +98,33 @@ def live(now, started, tokens_in, tokens_out, state="generating"):
                       "tokens": {"input": tokens_in, "output": tokens_out, "reasoning": 0}, "cost": 0,
                       "last_tool": "bash", "events": 812},
             "host": {"load1": 3.1, "cpus": 8, "temp_c": 71.0}, "beats": {}}
+
+
+def seed_config(cfg: Path) -> None:
+    """Providers and profiles as a real installation has them: a local Ollama box and Anthropic (invented
+    endpoint, no key stored), and a profile that mixes them phase by phase. Never the repo's own config/."""
+    cfg.mkdir(parents=True, exist_ok=True)
+    providers = {"providers": {
+        "mock": {"kind": "mock", "label": "Mock"},
+        "ollama-gpu": {"kind": "local", "label": "Ollama (GPU box)", "base_url": "http://gpu-box.example:11434/v1",
+                       "color": "green", "opencode_provider_id": LOCAL_PROVIDER,
+                       "models": {LOCAL_MODEL: {"label": "Qwen 3.5 27B (32k)"},
+                                  "qwen3.5:9b-32k": {"label": "Qwen 3.5 9B (32k)", "enabled": False}}},
+        "anthropic": {"kind": "anthropic", "label": "Anthropic", "has_api_key": True, "color": "orange",
+                      "opencode_provider_id": "anthropic",
+                      "models": {MODEL: {"label": "Claude Sonnet 5.5"}, EXPLOIT_MODEL: {"label": "Claude Opus 5.5"}}},
+    }}
+    combo = {"local": f"ollama-gpu/{LOCAL_MODEL}", "sonnet": f"anthropic/{MODEL}", "opus": f"anthropic/{EXPLOIT_MODEL}"}
+    profiles = {"default": PROFILE, "profiles": {
+        "mock": {"env": {"CODECOME_MODEL": "test/mockmodel"},
+                 "phase_models": {k: "mock/mockmodel" for k in ("1", "2", "3", "4", "5", "6")}},
+        PROFILE: {"env": {}, "phase_models": {"1": combo["local"], "2": combo["local"], "3": combo["local"],
+                                              "4": combo["sonnet"], "5": combo["opus"], "6": combo["opus"]}},
+        "All Claude": {"env": {}, "phase_models": {"1": combo["sonnet"], "2": combo["sonnet"], "3": combo["sonnet"],
+                                                   "4": combo["opus"], "5": combo["opus"], "6": combo["opus"]}},
+    }}
+    (cfg / "providers.json").write_text(json.dumps(providers, indent=2) + "\n", encoding="utf-8")
+    (cfg / "profiles.json").write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
 
 
 def seed_jobs(data: Path) -> None:
@@ -113,14 +151,14 @@ def seed_jobs(data: Path) -> None:
             c.execute("INSERT INTO jobs(action,finding,status,requested_by,created_at,started_at,finished_at,exit_code,"
                       "error,profile,live,produced) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                       (action, finding, status, "ana", start - 5, start, start + dur, 0 if status == "done" else None,
-                       json.dumps(error) if error else None, "local",
+                       json.dumps(error) if error else None, PROFILE,
                        json.dumps(live(start + dur, start, ti, to, "finished")), "[]"))
         start = now - 17 * 60  # the job running right now
         c.execute("INSERT INTO jobs(action,finding,status,requested_by,created_at,started_at,profile,live,log_path) "
-                  "VALUES('phase-4','CC-0003','running','ana',?,?,'api',?,?)",
-                  (start - 5, start, json.dumps(live(now, start, 98_000, 6_400)), str(data / "logs" / "demo.log")))
+                  "VALUES('phase-4','CC-0003','running','ana',?,?,?,?,?)",
+                  (start - 5, start, PROFILE, json.dumps(live(now, start, 98_000, 6_400)), str(data / "logs" / "demo.log")))
         c.execute("INSERT INTO jobs(action,finding,status,requested_by,created_at,profile) "
-                  "VALUES('phase-4','CC-0004','queued','ana',?,'api')", (now - 60,))
+                  "VALUES('phase-4','CC-0004','queued','ana',?,?)", (now - 60, PROFILE))
     (data / "logs").mkdir(parents=True, exist_ok=True)
     (data / "logs" / "demo.log").write_text(
         "== Phase 4: validate CC-0003 (demo log, nothing is running) ==\n"
@@ -134,13 +172,13 @@ def ledger_steps(job: dict, tokens_in: int, tokens_out: int) -> list[dict]:
     """Invented per-step usage shaped like a real opencode run: the first step writes the big prompt
     to the cache, later steps read it back and add a little fresh input."""
     sub = ["1a", "1b", "1c"] if job["action"] == "phase-1" else [job["action"].removeprefix("phase-")]
-    model = EXPLOIT_MODEL if job["action"] == "phase-5" else MODEL
+    provider, model = PHASE_MODEL[job["action"].removeprefix("phase-")]
     n = 12 * len(sub)
     out, start, dur = [], job["started_at"], (job["finished_at"] or time.time()) - job["started_at"]
     for i in range(n):
         first = i % 12 == 0
         out.append({"part_id": f"demo-{job['id']}-{i}", "session_id": f"ses-{job['id']}-{i // 12}",
-                    "ts": start + dur * (i + 1) / (n + 1), "provider": "anthropic", "model": model,
+                    "ts": start + dur * (i + 1) / (n + 1), "provider": provider, "model": model,
                     "phase": sub[i // 12], "agent": "demo", "cost": 0,
                     "tokens": {"input": tokens_in // (n * 20), "output": tokens_out // n, "reasoning": 0,
                                "cache": {"write": 21_000 if first else tokens_in // (n * 8),
@@ -157,7 +195,7 @@ def seed_ledger(data: Path, db: JobDB) -> None:
         tk = ((j.get("live") or {}).get("agent") or {}).get("tokens")
         if tk and j["started_at"]:
             led.record(project="demo-shop", user=j["requested_by"], job_id=j["id"], finding=j.get("finding"),
-                       profile="api", steps=ledger_steps(j, tk["input"], tk["output"]), fallback_phase="1")
+                       profile=PROFILE, steps=ledger_steps(j, tk["input"], tk["output"]), fallback_phase="1")
 
 
 def beat(data: Path) -> None:
@@ -186,5 +224,6 @@ if __name__ == "__main__":
     else:
         data.mkdir(parents=True, exist_ok=True)
         seed_workspace(a.demo_dir / "workspace", a.tools_from)
+        seed_config(a.demo_dir / "config")
         seed_jobs(data)
         print(f"demo ready in {a.demo_dir}")

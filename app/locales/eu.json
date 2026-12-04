@@ -706,6 +706,7 @@
  "upload.extracting": "Zerbitzarian egiaztatzen eta erauzten…",
  "upload.failed": "Erauzketa ez da amaitu.",
  "upload.hint": "Igo src/ karpetara auditatu beharreko kodea. .tar.gz, .tgz edo .zip fitxategiak soilik.",
+ "upload.left_out": "Ez dira src/ karpetara kopiatu ({count}): IA agenteak agindutzat hartuko zituen, ez auditatu beharreko kodetzat.",
  "upload.named": "Auditoria berria: {name}.",
  "upload.net_error": "Igoera eten egin da (sarea).",
  "upload.password": "Zip-aren pasahitza (baldin badu)",

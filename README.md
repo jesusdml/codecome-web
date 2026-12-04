@@ -98,9 +98,11 @@ It goes step by step and asks before anything that downloads or changes the syst
    the names, and the port (default **8100**); then the first administrator's password.
 
 Then it does everything else: users and group, ACLs where needed, the virtualenv, systemd units
-(web, worker and the loopback-only mock model), a local certificate authority, and a health check.
+(web, worker and the loopback-only mock model), a local certificate authority, and a health check of every
+piece (which also does opencode's slow first-time setup, so the first audit does not time out on it).
 It prints the URLs and the CA's fingerprints at the end.
 
+- **Check it at any time:** `sudo /opt/codecome-web/deploy/check.sh`.
 - **Re-running it upgrades** the installation (it remembers the answers in a manifest).
 - **Non-interactive:** `sudo ./install.sh --yes --admin NAME --admin-password-file FILE [options]`.
   Downloads and third-party installers are never implied by `--yes` alone: add `--install-codecome`,
@@ -189,6 +191,9 @@ installer printed.
 - **Uploads:** type by content; extraction entry by entry by our own code (no `tar -x`/`unzip`):
   no absolute paths, `..`, links, devices or setuid; caps on entries, size and compression ratio;
   all-or-nothing.
+- **Agent instruction files stay out of `src/`:** `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`,
+  `opencode.json`, `.opencode/` and `.claude/` in an upload or a rescue are not written, and are listed
+  on screen. Code copied there by hand is not checked.
 - **Archives:** `gpg --symmetric` AES-256; the password reaches the worker through a one-shot file
   (never argv, environment, database or logs) and is **never stored**: a lost password means an
   unreadable archive. The workspace is emptied only after the archive has been decrypted again and
@@ -205,6 +210,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 tools/run-demo.sh                                # the UI with invented data on http://127.0.0.1:8199
 CODECOME_USERS=demo/data/users.json .venv/bin/python tools/adduser.py tester   # a user for the demo
 sudo tools/test-install-container.sh             # install.sh for real in a throw-away container
+tools/video/make-spot.sh                         # re-record the tour video (scenes: tools/video/scenes.py)
 ```
 
 `tools/mock_llm.py` is an OpenAI-compatible fake model server for running phases without a GPU or
@@ -222,7 +228,8 @@ every language).
 - CodeCome is pinned to the commit each release was tested against; a newer one may need a newer
   CodeCome Web.
 - The mock model is a demo: its numbers are simulated (and shown as such) and nothing is executed.
-- On a very slow network, opencode can time out creating its first session.
+- opencode's first start can take several minutes (260 s seen in a virtual machine); the installer waits
+  up to 10. In a VM whose network is NAT it did not finish in that time: a bridged adapter did.
 - The local CA covers the LAN case; a certificate of your own can replace the files in
   `/etc/codecome-web/tls` (an admin view for it is planned).
 - Encrypted zip uploads: ZipCrypto only (git as source planned too).

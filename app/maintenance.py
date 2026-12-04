@@ -16,7 +16,7 @@ from . import apikeys, uploads
 from .project_cfg import ProjectNameError, clean_name, set_name
 from .gates import PLACEHOLDERS, src_has_code
 from .runner import MaintError
-from .safe_extract import ExtractError, extract
+from .safe_extract import SKIPPED_SHOWN, ExtractError, extract, is_agent_file
 from .apikeys import ApiKeyError
 
 UPLOAD_ERRORS_KEEP = ("bad_password", "password_required")  # the user can retry with the same file
@@ -112,7 +112,7 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
             removed_dir = True
         try:
             # zipfile only takes bytes: this copy cannot be wiped; it lives for this call only.
-            rep = extract(part, src, password=bytes(secret) if secret else None, strip_root=True)
+            rep = extract(part, src, password=bytes(secret) if secret else None, strip_root=True, skip=is_agent_file)
         except ExtractError as e:
             if removed_dir and not src.exists():
                 src.mkdir(mode=0o755)
@@ -125,11 +125,15 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
         except (ProjectNameError, OSError) as e:
             log(f"codecome.yml: {type(e).__name__} {getattr(e, 'code', '')}")
             raise MaintError("project_name_write_failed") from e
+        for name in rep.skipped[:SKIPPED_SHOWN]:
+            log(f"left out (the AI agent would take it as orders): {name!r}")
+        if len(rep.skipped) > SKIPPED_SHOWN:
+            log(f"... and {len(rep.skipped) - SKIPPED_SHOWN} more left out")
         log(f"project name: {project}")
         log(f"src/ ready: {rep.files} files, {rep.dirs} dirs, {rep.bytes} bytes"
             + (f" (top folder {rep.stripped}/ removed)" if rep.stripped else ""))
         return {"kind": rep.kind, "files": rep.files, "dirs": rep.dirs, "bytes": rep.bytes, "stripped": rep.stripped,
-                "project": project}
+                "project": project, "skipped": rep.skipped[:SKIPPED_SHOWN], "skipped_count": len(rep.skipped)}
 
     handlers = {"upload": upload}
     if store is not None and db is not None:

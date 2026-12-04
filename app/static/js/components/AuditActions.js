@@ -121,11 +121,22 @@ export async function loadSample() {
   return job.result || {};
 }
 
+// Files the server left out because the AI agent would have taken them as orders. The names come from
+// the uploaded archive: rendered as text only.
+export function LeftOut({ res }) {
+  if (!res || !res.skipped_count) return null;
+  const more = res.skipped_count - res.skipped.length;
+  return html`<div class="small c-warn">${t("upload.left_out", { count: res.skipped_count })}
+    <ul class="mono">${res.skipped.map(n => html`<li>${n}</li>`)}${more > 0 && html`<li>… +${more}</li>`}</ul></div>`;
+}
+
 export function UploadCard({ d, onDone, bare }) {
   const [file, setFile] = useState(null), [pw, setPw] = useState(""), [stage, setStage] = useState(""), [proj, setProj] = useState("");
+  const [res0, setRes] = useState(null);
   const [pct, setPct] = useState(0), [ok, setOk] = useState(""), [bad, setBad] = useState(""), [over, setOver] = useState(false);
   const busy = stage === "sending" || stage === "extracting";
-  const blocked = !d.can_edit ? t("upload.admin_only") : !d.src_empty ? t("upload.empty_src") : "";
+  // after a successful upload src/ is no longer empty: that is not something to warn about
+  const blocked = !d.can_edit ? t("upload.admin_only") : !d.src_empty && stage !== "done" ? t("upload.empty_src") : "";
   const off = !!blocked || busy;
   const pick = f => {
     setBad(""); setOk(""); setFile(null);
@@ -139,7 +150,7 @@ export function UploadCard({ d, onDone, bare }) {
   const projOk = /^[\p{L}\p{N}_][\p{L}\p{N}_ .-]{0,79}$/u.test(proj.trim()) && !/[ .]$/.test(proj.trim());
   const isZip = file && /\.zip$/i.test(file.name);
   const go = async () => {
-    setBad(""); setOk(""); setStage("sending"); setPct(0);
+    setBad(""); setOk(""); setRes(null); setStage("sending"); setPct(0);
     try {
       const up = await putFile(file, setPct);
       setStage("extracting");
@@ -148,7 +159,7 @@ export function UploadCard({ d, onDone, bare }) {
       const job = await follow(r.id);
       if (job.status === "done") {
         const res = job.result || {};
-        setStage("done"); setFile(null);
+        setStage("done"); setFile(null); setRes(res);
         setOk(t("upload.done", { files: res.files, mb: ((res.bytes || 0) / 1048576).toFixed(1) }) + " " + t("upload.named", { name: res.project || proj }));
         onDone();
       } else {
@@ -186,6 +197,7 @@ export function UploadCard({ d, onDone, bare }) {
     ${stage === "sending" && html`<p class="small"><progress max="1" value=${pct}></progress> ${t("upload.sending", { pct: Math.round(pct * 100) })}</p>`}
     ${stage === "extracting" && html`<p class="small">${t("upload.extracting")}</p>`}
     ${ok && html`<p class="small c-ok">${ok} <a href="#/">${t("report.back")} →</a></p>`}
+    <${LeftOut} res=${res0} />
     ${bad && html`<p class="small c-bad">${bad}</p>`}
     <button class="btn primary" disabled=${off || !file || !projOk} onClick=${go}><${Icon} name="upload" /> ${t("upload.btn")}</button>`;
   if (bare) return html`<div class="dlgbody">${body}</div>`;  // the sample button lives next to the dialog's opener

@@ -8,7 +8,7 @@ import { usePoll } from "/static/js/poll.js";
 import { STATUSES, chip } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { modelIdLabel } from "/static/js/profiles.js";
-import { AuditDialog } from "/static/js/components/AuditActions.js";
+import { AuditDialog, LeftOut } from "/static/js/components/AuditActions.js";
 
 // Archive: the history of archived audits, read from the worker's unencrypted cards.
 // Archiving lives in Settings; here admins can download an archive or RESCUE it into an empty
@@ -54,6 +54,7 @@ function RescueDialog({ a, onClose }) {
       ${ok ? html`
         <p class="c-ok">${t("rescue.done", { files: ok.files, jobs: ok.jobs, assumed: ok.assumed })}</p>
         ${ok.config === "kept_current" && html`<p class="small c-warn">${t("rescue.config_kept")}</p>`}
+        <${LeftOut} res=${ok} />
         <div class="modalbtns"><a class="btn primary" href="#/">${t("report.back")} →</a></div>` : html`
         <p class="small">${t("rescue.hint")}</p>
         <label class="small"><b>${t("rescue.password")}</b>

@@ -20,6 +20,8 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   exploits any finding and leaves a (simulated) recording; findings print to PDF and download as
   Markdown; every page gets a header with practical data; the installer asks before the CodeQL
   download and covers every address of the host in the certificate.
+- **v1.2.2** — Files an AI agent would take as orders are kept out of the audited code; the installer
+  ends with a health check (and does opencode's slow first start); Python 3.11 is enough.
 
 ## Still planned — Administration
 

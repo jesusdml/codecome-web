@@ -404,6 +404,7 @@ rsync -a --delete --exclude __pycache__ "$SRC/app" "$SRC/tools" "$PREFIX/"
 install -o root -g root -m 0644 "$SRC/worker.py" "$SRC/requirements.txt" "$SRC/pyproject.toml" \
   "$SRC/LICENSE" "$SRC/AGPL-LICENSE" "$SRC/NOTICE" "$PREFIX/"
 install -o root -g root -m 0755 "$SRC/deploy/tls-setup.sh" "$PREFIX/deploy/tls-setup.sh"
+install -o root -g root -m 0755 "$SRC/deploy/check.sh" "$PREFIX/deploy/check.sh"
 install -o root -g root -m 0755 "$SRC/uninstall.sh" "$PREFIX/uninstall.sh"
 rsync -a --delete "$SRC/deploy/templates" "$PREFIX/deploy/"
 [ -e "$PREFIX/config/profiles.json" ] || install -m 0644 "$SRC/config/profiles.example.json" "$PREFIX/config/profiles.json"
@@ -508,30 +509,29 @@ merged() {  # merged KEY current-items... -> previous + current, unique, space s
 mv "$MANIFEST.new" "$MANIFEST"; chmod 0644 "$MANIFEST"
 
 # ---------------------------------------------------------------- 9. check
-step "9/9 Checking"
+step "9/9 Checking that everything works"
 URL="https://$FIRST_IP:$PORT/"
-ok=0
-for _ in $(seq 1 20); do
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$TLS_DIR/ca.crt" "$URL" || true)" = 200 ]; then ok=1; break; fi
-  sleep 1
-done
-for s in codecome-mock codecome-worker codecome-web; do printf '  %-16s %s\n' "$s" "$(systemctl is-active "$s")"; done
-[ "$ok" = 1 ] || die "The web does not answer at $URL. See: journalctl -u codecome-web -n 50"
+# Also does opencode's slow first-time setup, which would otherwise make the first audit fail.
+CHECK_FAILED=0
+"$PREFIX/deploy/check.sh" || CHECK_FAILED=1
 
 say ""
-say "CodeCome Web is running:  $URL"
-for a in ${IP#"$FIRST_IP"}; do say "                          https://$a:$PORT/"; done
-for n in $NAMES; do say "                          https://$n:$PORT/"; done
+say "CodeCome Web:  $URL"
+for a in ${IP#"$FIRST_IP"}; do say "               https://$a:$PORT/"; done
+for n in $NAMES; do say "               https://$n:$PORT/"; done
 say ""
 say "If you (or your team) bookmarked an old http://...:$PORT/ link from before HTTPS was added,"
 say "it will not load any more - update it to https://...:$PORT/ instead."
 say ""
+say "LEFT FOR YOU TO DO"
 say "Trust the local CA once in each browser: open ${URL}ca.crt and install it as a trusted ROOT"
 say "  (Windows: 'Place all certificates in the following store' -> 'Trusted Root Certification Authorities';"
 say "   Firefox: Settings -> Certificates -> Authorities -> Import). Check the fingerprint:"
 say "  SHA-256 $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
 say "  SHA-1   $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha1 | cut -d= -f2)"
 say ""
-say "API keys for the models: set them in the web (Settings -> Providers); they are write-only and need no restart."
+say "To audit with a real model, add an API key or a local model: set them in the web (Settings -> Providers); they are write-only and need no restart."
 say "More web users: sudo -u $WEB_USER env CODECOME_USERS=$USERS_FILE $PREFIX/.venv/bin/python $PREFIX/tools/adduser.py NAME"
 say "Uninstall: sudo $PREFIX/uninstall.sh   (keeps data, archives and users unless --purge)"
+say "Check this installation again at any time: sudo $PREFIX/deploy/check.sh"
+[ "$CHECK_FAILED" = 0 ] || die "Installed, but the check above found problems: fix them before the first audit."

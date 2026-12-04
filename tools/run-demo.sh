@@ -12,4 +12,5 @@ fi
 BEAT=$!
 trap 'kill $BEAT 2>/dev/null' EXIT
 CODECOME_ROOT="$PWD/demo/workspace" CODECOME_DATA="$PWD/demo/data" CODECOME_USERS="$PWD/demo/data/users.json" \
+  CODECOME_PROVIDERS="$PWD/demo/config/providers.json" CODECOME_PROFILES="$PWD/demo/config/profiles.json" \
   .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${PORT:-8199}"

@@ -706,6 +706,7 @@
  "upload.extracting": "Comprobando y extrayendo en el servidor…",
  "upload.failed": "La extracción no ha terminado.",
  "upload.hint": "Sube a src/ el código que se va a auditar. Solo ficheros .tar.gz, .tgz o .zip.",
+ "upload.left_out": "No se han copiado a src/ ({count}): el agente de IA los habría tomado como órdenes, no como código a auditar.",
  "upload.named": "Nueva auditoría: {name}.",
  "upload.net_error": "La subida se ha interrumpido (red).",
  "upload.password": "Contraseña del zip (solo si la tiene)",

@@ -33,7 +33,7 @@ BRANCH = "public"
 
 ALLOW = [  # paths (files or directories) that are published
     "app", "tests", "tools", "config/profiles.example.json", "config/providers.example.json", "config/opencode.example.json", "config/prices.json", "config/mock",
-    "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "worker.py", "run.sh",
+    "deploy/check.sh", "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "worker.py", "run.sh",
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", ".env.example", ".gitignore",
     "README.md", "ROADMAP.md", "SECURITY.md", "LICENSE", "AGPL-LICENSE", "NOTICE", ".github", "media",
 ]

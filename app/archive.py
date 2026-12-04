@@ -31,7 +31,7 @@ from .audit_view import project_name
 from .jobs import ACTIONS, JobDB
 from .project_cfg import EMPTY_SKELETON, ProjectNameError, read_name, set_empty, set_name, set_raw
 from .runner import MaintError
-from .safe_extract import STAGING_PREFIX, Limits, extract_tar_stream
+from .safe_extract import SKIPPED_SHOWN, STAGING_PREFIX, Limits, extract_tar_stream, is_agent_file
 
 FORMAT = 1
 TOP_DIRS = ("src", "itemdb", "runs")
@@ -432,19 +432,25 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
             log(f"verified ✓ {rep.files} files")
 
             ws = tmp / "workspace"
-            moves = []
+            moves, left_out = [], []
             for top in TOP_DIRS:
                 base = ws / top
                 for dirpath, _, filenames in os.walk(base, followlinks=False):
                     for n in filenames:
                         src = Path(dirpath) / n
                         rel = src.relative_to(ws)
+                        if top == "src" and is_agent_file(rel.parts[1:]):
+                            left_out.append(rel.as_posix())  # archived before they were filtered: stays
+                            continue                         # in the encrypted archive, not in src/
                         if (root / rel).exists() or (root / rel).is_symlink():
                             raise MaintError("workspace_not_empty")
                         moves.append((src, root / rel))
             for src, dst in moves:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 os.rename(src, dst)
+            left_out.sort()
+            for name in left_out[:SKIPPED_SHOWN]:
+                log(f"left out (the AI agent would take it as orders): {name!r}")
 
             config = "none"
             cfg_new, cfg_cur = ws / "codecome.yml", root / "codecome.yml"
@@ -501,7 +507,8 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
             log(f"restored {len(moves)} files, {back} jobs (+{len(restored)} re-created), {len(marks)} assumed, {usage_rows} usage rows replayed")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        return {"archive": aid, "files": len(moves), "jobs": back, "assumed": len(marks), "config": config}
+        return {"archive": aid, "files": len(moves), "jobs": back, "assumed": len(marks), "config": config,
+                **({"skipped": left_out[:SKIPPED_SHOWN], "skipped_count": len(left_out)} if left_out else {})}
 
     return rescue
 
