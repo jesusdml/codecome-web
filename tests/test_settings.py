@@ -10,11 +10,12 @@ from app.auth import Auth, hash_password
 from app.profiles import Profiles
 from app.providers import Providers
 from app.settings import Settings, SettingsError, validate
+from tests.conftest import ALL_MOCK
 from tests.test_api import PW
 
 PROF = {"default": "api", "profiles": {
-    "api": {"env": {"CODECOME_MODEL": "anthropic/cheap"}, "phase_env": {"5": {"CODECOME_MODEL": "anthropic/strong"}}},
-    "mock": {"env": {"CODECOME_MODEL": "test/mock"}}}}
+    "api": {"phase_models": {**{k: "cloud/cheap" for k in "12346"}, "5": "cloud/strong"}},
+    "mock": {"phase_models": ALL_MOCK}}}
 LANGS = ("en", "es")
 
 
@@ -106,7 +107,7 @@ def test_active_profile_becomes_the_default_for_launches(tmp_path):
     assert pr.resolve(None) == "api"
     s.write(v({"active_profile": "mock"}), "ana")
     assert pr.resolve(None) == "mock" and pr.public()["default"] == "mock"
-    assert pr.env(None, "phase-1")["CODECOME_MODEL"] == "test/mock"
+    assert pr.env(None, "phase-1")["CODECOME_MODEL"] == "test/mockmodel"
     with pytest.raises(SettingsError):
         v({"active_profile": "ghost"})
 

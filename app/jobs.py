@@ -227,6 +227,26 @@ class JobDB:
                             "ORDER BY id DESC LIMIT 1", (action,)).fetchone()
         return (json.loads(row["result"]), row["finished_at"]) if row else None
 
+    def key_history(self) -> list[dict]:
+        """Every successful set/delete of an API key, oldest first, archived audits included: the keys
+        belong to the installation, not to an audit."""
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM jobs WHERE action IN ('set_api_key','delete_api_key') "
+                             "AND status='done' AND result IS NOT NULL ORDER BY id").fetchall()
+        return [_row(r) for r in rows]
+
+    def active_job(self) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT id, action FROM jobs WHERE status IN ('queued','running') ORDER BY id LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def model_jobs(self) -> list[dict]:
+        """Queued or running phase jobs, oldest first."""
+        with self._conn() as c:
+            rows = c.execute("SELECT id, action, profile, model FROM jobs WHERE status IN ('queued','running')"
+                             f" AND action IN ({_IN_PHASES}) ORDER BY id", ACTIONS).fetchall()
+        return [dict(r) for r in rows]
+
     # ---------- archive / rescue bookkeeping (worker) ----------
     def tag_audit(self, archive_id: str, *, maintenance: bool = False) -> int:
         """The finished jobs of the current audit now belong to `archive_id` (hidden). Phase jobs
@@ -281,11 +301,11 @@ class JobDB:
                 c.execute(
                     "INSERT INTO jobs(id,action,finding,status,requested_by,created_at,started_at,finished_at,exit_code,"
                     "error,cancel_requested,log_path,live,profile,produced,model,target,secret,audit,result,params)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,0,NULL,NULL,?,?,?,NULL,NULL,NULL,?,?)",
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,0,NULL,?,?,?,?,NULL,NULL,NULL,?,?)",
                     (r["id"], r["action"], r.get("finding"), r["status"], str(r.get("requested_by") or "?"),
                      float(r.get("created_at") or 0), r.get("started_at"), r.get("finished_at"), r.get("exit_code"),
                      json.dumps(err) if isinstance(err, dict) else err,
-                     r.get("profile"), enc(r.get("produced")), r.get("model"), enc(r.get("result")), enc(r.get("params"))))
+                     enc(_ran_with(r)), r.get("profile"), enc(r.get("produced")), r.get("model"), enc(r.get("result")), enc(r.get("params"))))
                 done.append(r["id"])
         return done, skipped
 
@@ -422,6 +442,23 @@ class JobDB:
 
 _IN_MAINT = ",".join("?" * len(MAINT_ACTIONS))
 _IN_PHASES = ",".join("?" * len(ACTIONS))
+
+
+def _ran_with(archived: dict) -> dict | None:
+    """What a restored run keeps of its live data: the model it really used, its tokens and cost.
+    Nothing else (pids, host figures) means anything after a rescue."""
+    live = archived.get("live")
+    agent = live.get("agent") if isinstance(live, dict) else None
+    if not isinstance(agent, dict):
+        return None
+    kept = {}
+    if isinstance(agent.get("model"), str):
+        kept["model"] = agent["model"][:200]
+    if isinstance(agent.get("tokens"), dict):
+        kept["tokens"] = {str(k)[:20]: v for k, v in agent["tokens"].items() if isinstance(v, (int, float))}
+    if isinstance(agent.get("cost"), (int, float)):
+        kept["cost"] = agent["cost"]
+    return {"agent": kept} if kept else None
 
 
 def _row(row: sqlite3.Row) -> dict:

@@ -76,13 +76,17 @@ def write_provider(path: Path, profile_name: str, *, base_url: str, label: str,
     providers = data["provider"]
     pid = provider_id_for(profile_name)
     for other, p in providers.items():
-        # Our own entry is re-written below (a new name or key must reach it); anyone else's is reused as is.
-        if other != pid and isinstance(p, dict) and (p.get("options") or {}).get("baseURL") == base_url:
+        # A hand-written entry for the same address is reused as is, unless this provider brings a key of
+        # its own (it would be ignored). Ours are never shared: each has its own name and key.
+        if (not api_key_env and not other.startswith("ccw-") and isinstance(p, dict)
+                and (p.get("options") or {}).get("baseURL") == base_url):
             return other
     previous = providers.get(pid) if isinstance(providers.get(pid), dict) else {}
     options = {**(previous.get("options") or {}), "baseURL": base_url}  # e.g. hand-added timeouts stay
     if api_key_env:
         options["apiKey"] = f"{{env:{api_key_env}}}"
+    elif str(options.get("apiKey", "")).startswith("{env:CCW_"):
+        del options["apiKey"]  # our own reference to a key that is no longer there
     models = previous.get("models")  # re-writing our entry keeps the models it already lists
     providers[pid] = {"npm": "@ai-sdk/openai-compatible", "name": label, "options": options,
                       "models": models if isinstance(models, dict) else {}}

@@ -194,6 +194,7 @@ def test_rescue_recreates_missing_job_rows_under_their_original_ids(ws, tmp_path
     assert back is not None and [j["id"] for j in fresh.list_jobs(None, action=original["action"])] == [jid]
     assert back["action"] == original["action"] and back["status"] == original["status"]
     assert back["audit"] is None and back["finding"] == original["finding"]
+    assert fresh.list_jobs(None, action="rescue")[0]["result"]["jobs"] == 1  # re-created ones count too
 
 
 def test_rescue_reclaims_the_same_jobs_a_reset_set_aside_as_discarded(ws, tmp_path):
@@ -206,6 +207,7 @@ def test_rescue_reclaims_the_same_jobs_a_reset_set_aside_as_discarded(ws, tmp_pa
     _rescue_into(fresh, ws, tmp_path)
     assert fresh.get(jid)["audit"] is None
     assert [j["id"] for j in fresh.list_jobs(None, action=row["action"])] == [jid]
+    assert fresh.list_jobs(None, action="rescue")[0]["result"]["jobs"] == 1
 
 
 def test_rescue_never_takes_an_id_used_by_another_job_nor_its_usage(ws, tmp_path):

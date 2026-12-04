@@ -8,10 +8,11 @@ import { profileName } from "/static/js/format.js";
 // The active profile and the enabled Provider/model combos come from the server (Settings page).
 // Read only here. A "combo" is always "<provider_id>/<model>" (app/providers.py Providers.enabled_models()),
 // never a raw CODECOME_MODEL id (opencode's OWN providerID, which can differ for a reused provider).
-let PROF = null, selected = null, MODELS = [];
+let PROF = null, selected = null, MODELS = [], PROVIDER_IDS = {};
 export function setProfiles(d) {
   PROF = { default: d.default_profile, list: d.profiles };
   if (d.models) MODELS = d.models;
+  if (d.provider_ids) PROVIDER_IDS = d.provider_ids;
   selected = PROF.default;  // the active profile is chosen on the Settings page, not here
 }
 export const hasProfiles = () => PROF !== null;
@@ -34,22 +35,49 @@ export function modelIdLabel(raw) {
   const hit = MODELS.find(m => m.model === id || (slug(m.label) && (sid === slug(m.label) || sid.endsWith("-" + slug(m.label)))));
   return hit ? hit.label : id;
 }
+// "provider/model" as Settings names it, from what opencode reported ("ccw-lab/x" -> "Lab/x").
+export function comboName(raw) {
+  const s = String(raw || ""), i = s.indexOf("/");
+  return i < 0 ? s : (PROVIDER_IDS[s.slice(0, i)] || s.slice(0, i)) + s.slice(i);
+}
 function profileDefault(phase) {
   const p = PROF && PROF.list.find(x => x.name === selected);
   return p && p.phase_models ? p.phase_models[phase] : null;
 }
 // What a launch of this phase will use: the pick chosen on the Settings page for the selected profile.
-// Model choice lives only in Settings (it is an admin decision, not an auditor's).
+// Model choice is an admin decision (Settings, or the question asked before a launch that needs one).
 export const pickedModel = phase => profileDefault(phase);
+// No model for this phase, or one that is gone or switched off: ask before launching.
+export const needsModel = phase => { const m = findCombo(pickedModel(phase)); return !m || m.launchable === false; };
 
-// The "which AI" square of a phase: read only. While it runs (or after), `used` is the model really used.
-export function ModelPick({ phase, used, locked }) {
-  if (!PROF) return null;
-  const cur = pickedModel(phase);
-  const usedTxt = locked && used ? modelIdLabel(used) : null;
-  const local = !usedTxt && isLocal(cur);
-  return html`<span class=${"mpick locked" + (local ? " local" : "")}
-      title=${local ? t("settings.local_warn") : (usedTxt ? t("model.used", { model: usedTxt }) : t("model.label"))}>
-    <${Icon} name=${local ? "warn" : "bot"} /> ${usedTxt || modelLabel(cur) || t("model.default")}</span>`;
+export const phasesWithoutModel = () => (PROF ? ["1", "2", "3", "4", "5", "6"].filter(needsModel) : []);
+
+// Why some phases will not launch, said where it is seen and not only when someone presses Launch.
+export function ProfileNotice({ name, phases, link }) {
+  if (!phases.length) return null;
+  return html`<div class="notice n-bad" role="alert">
+    <div class="notice-body">
+      <b>${t("profiles.notice_title", { name: profileName(name) })}</b>
+      <div class="small">${t("profiles.notice_text", { phases: phases.join(", ") })}
+        ${link && html` <a href="#/settings">${t("profiles.notice_link")}</a>`}</div>
+    </div>
+  </div>`;
 }
 
+// The "which AI" square of a phase: read only. While it runs, `used` is the model really running; at
+// any other time it is what a launch would use (`when`: "launch" or "repeat"), which is not history:
+// the model of a finished run is told with that run.
+export function ModelPick({ phase, used, locked, when }) {
+  if (!PROF) return null;
+  const cur = pickedModel(phase);
+  const usedTxt = locked && used ? comboName(used) : null;
+  const gone = !usedTxt && needsModel(phase);
+  const local = !usedTxt && !gone && isLocal(cur);
+  const name = usedTxt || cur || t("model.default");
+  const text = locked || !when ? name
+    : when === "repeat" ? t("model.on_repeat", { model: name }) : t("model.on_launch", { model: name });
+  const title = usedTxt ? t("model.used", { model: usedTxt })
+    : gone ? t("model.gone") : local ? t("settings.local_warn") : t("model.label");
+  return html`<span class=${"mpick locked" + (gone ? " gone" : local ? " local" : "")} title=${title}>
+    <${Icon} name=${gone || local ? "warn" : "bot"} /> ${text}${gone && cur ? " " + t("model.unavailable") : ""}</span>`;
+}

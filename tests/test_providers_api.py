@@ -11,6 +11,7 @@ from app.auth import Auth, hash_password
 from app.itemdb import ItemDB
 from app.jobs import JobDB
 from app.profiles import Profiles
+from app.settings import Settings
 from app.providers import Providers
 from tests.test_api import FIX, PW
 
@@ -133,10 +134,9 @@ def test_removing_a_model_or_provider_unassigns_the_profile_phases_that_used_it(
     for m in ("a", long):
         assert c.put(f"/api/settings/providers/{pid}/models", json={"name": m}).status_code == 201
     name = "A profile with a rather long name"
-    assert c.put(f"/api/settings/profiles/{name}", json={"create": True}).status_code == 201
-    for phase, m in (("1", "a"), ("2", long)):
-        r = c.put(f"/api/settings/profiles/{name}/phases/{phase}", json={"model": f"{pid}/{m}"})
-        assert r.status_code == 201, r.text
+    picks_by_phase = {k: f"{pid}/{long if k == '2' else 'a'}" for k in "123456"}
+    r = c.put(f"/api/settings/profiles/{name}", json={"create": True, "phase_models": picks_by_phase})
+    assert r.status_code == 201, r.text
 
     def picks(r):
         return next(p for p in r.json()["profiles"] if p["name"] == name)["phase_models"]
@@ -146,3 +146,25 @@ def test_removing_a_model_or_provider_unassigns_the_profile_phases_that_used_it(
     assert picks(c.delete(f"/api/settings/providers/{pid}")) == {}
     job = c.post("/api/jobs", json={"action": "phase-1", "profile": name})
     assert job.status_code != 422  # a long profile name is not refused by the request itself
+
+
+def test_a_profile_is_only_saved_activated_and_launched_whole(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "profiles", Profiles(tmp_path / "profiles.json", providers=main.providers))
+    monkeypatch.setattr(main, "settings", Settings(tmp_path / "settings.json"))
+    c.put("/api/settings/providers/box", json={"kind": "local", "label": "x", "base_url": "http://gpu.test/v1"})
+    for m in ("a", "b"):
+        c.put("/api/settings/providers/box/models", json={"name": m})
+    full = {k: "box/a" for k in "123456"}
+    code = lambda r: r.json()["detail"]["code"]  # noqa: E731
+    assert code(c.put("/api/settings/profiles/p", json={"create": True})) == "profile_incomplete"
+    assert code(c.put("/api/settings/profiles/p", json={"create": True, "phase_models": {"1": "box/a"}})) == "profile_incomplete"
+    assert c.put("/api/settings/profiles/p", json={"create": True, "phase_models": full}).status_code == 201
+    c.request("DELETE", "/api/settings/providers/box/models", json={"name": "a"})  # every phase loses it
+    assert code(c.put("/api/settings", json={"active_profile": "p"})) == "profile_incomplete"
+    assert code(c.put("/api/settings/profiles/p", json={"new_name": "q"})) == "profile_incomplete"
+    assert code(c.post("/api/jobs", json={"action": "phase-1", "profile": "p"})) == "phase_without_model"
+    # choosing for one phase makes that phase launchable again, the others still ask
+    assert c.put("/api/settings/profiles/p/phases/1", json={"model": "box/b"}).status_code == 201
+    assert main.profiles.env("p", "phase-1")["CODECOME_MODEL"].endswith("/b")
+    c.put("/api/settings/providers/box/models", json={"name": "b", "enabled": False})
+    assert code(c.post("/api/jobs", json={"action": "phase-1", "profile": "p"})) == "model_not_found"

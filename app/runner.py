@@ -27,6 +27,7 @@ from .jobs import MAINT_ACTIONS, JobDB, build_argv, err
 from .safe_extract import ExtractError
 from .ledger import Ledger
 from .profiles import ANTHROPIC_KEY_FROM, ProfileError, Profiles
+from .providers import ProviderError
 from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail,
                       beat_summary, classify, host_info)
 
@@ -224,7 +225,7 @@ class Runner:
         if self.profiles is not None:
             try:  # the profile is re-read now: if it was removed or disabled, the job fails cleanly
                 env.update(self.profiles.env(job.get("profile"), job["action"], job.get("model")))
-            except ProfileError as e:
+            except (ProfileError, ProviderError) as e:
                 self.db.finish(jid, "failed", None, err("profile_unavailable", reason=e.code, name=job.get("profile") or ""))
                 return "failed"
         apikeys.for_model(env, env.pop(ANTHROPIC_KEY_FROM, None))
@@ -330,6 +331,10 @@ def work_loop(db: JobDB, runner: Runner, log_dir: Path, should_stop: Callable[[]
         db.beat(os.getpid())
         job = db.claim_next(log_dir)
         if job:
-            runner.run(job)
+            try:
+                runner.run(job)
+            except Exception as e:  # a bug must not take the worker down or leave the job "running"
+                print(f"job {job['id']}: {e!r}", file=sys.stderr, flush=True)
+                db.finish(job["id"], "failed", None, err("launch_failed", detail=type(e).__name__))
         else:
             time.sleep(idle_sleep)

@@ -53,7 +53,7 @@ def test_schema_over_the_six_fixtures(tmp_path):
         json.dumps(d)  # must be serializable as is
         assert [p["key"] for p in d["phases"]] == ["1", "2", "3", "4", "5", "6"]
         assert set(d["progress"]) == {"phases_done", "phases_total"} and d["progress"]["phases_total"] == 6
-        assert set(d["profiles"]) == {"default", "list", "models"}
+        assert set(d["profiles"]) == {"default", "list", "models", "provider_ids"}
         for p in d["phases"]:
             assert PHASE <= set(p), (name, p["key"])
             assert p["scope"]["kind"] in ("repo", "finding")
@@ -214,3 +214,34 @@ def test_project_name_hides_after_archive_or_reset(tmp_path):
     assert project_name(tmp_path) == "Prueba de Cartón piedra"
     assert set_empty(cfg) is True
     assert project_name(tmp_path) is None
+
+
+def test_models_used_says_what_each_phase_ran_with_and_whether_to_ask():
+    from app.audit_view import models_used
+
+    def job(i, phase, model, profile="gone", status="done"):
+        return {"id": i, "action": f"phase-{phase}", "status": status, "profile": profile, "model": None,
+                "live": {"agent": {"model": model}} if model else None}
+
+    names = lambda provider, model: f"{ {'ccw-lab': 'Lab'}.get(provider, provider)}/{model}"
+    jobs = [job(1, 1, "ccw-lab/a"), job(2, 2, "ccw-lab/b"), job(3, 2, "ccw-lab/z", status="failed"),
+            {"id": 4, "action": "archive", "status": "done", "profile": None}]
+    picks = {k: "Lab/a" for k in "123456"}
+    none = models_used(jobs, {"default": "other", "profiles": [{"name": "other", "phase_models": picks}]}, names)
+    assert none["used"] == {"1": "Lab/a", "2": "Lab/b"} and none["profile"] == "gone"
+    assert none["ask"] and not none["exists"]
+    changed = models_used(jobs, {"default": "gone", "profiles": [{"name": "gone", "phase_models": picks}]}, names)
+    assert changed["ask"] and changed["exists"] and not changed["same"]
+    picks = {**picks, "2": "Lab/b"}
+    fine = models_used(jobs, {"default": "gone", "profiles": [{"name": "gone", "phase_models": picks}]}, names)
+    assert fine["same"] and not fine["ask"]
+    assert not models_used([], {"default": "gone", "profiles": []}, names)["ask"]
+
+
+def test_a_restored_run_keeps_the_model_it_used(tmp_path):
+    from app.jobs import JobDB
+    db = JobDB(tmp_path / "jobs.db")
+    row = {"id": 7, "action": "phase-1", "status": "done", "requested_by": "x", "created_at": 1.0, "profile": "p",
+           "live": {"pid": 999, "agent": {"model": "ccw-lab/a", "tokens": {"input": 3}, "cost": 0.5, "last_tool": "x"}}}
+    assert db.restore_jobs([row]) == ([7], [])
+    assert db.get(7)["live"] == {"agent": {"model": "ccw-lab/a", "tokens": {"input": 3}, "cost": 0.5}}

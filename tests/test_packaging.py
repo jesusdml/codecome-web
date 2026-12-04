@@ -34,8 +34,11 @@ def test_pyproject_matches_the_pins():
 def test_example_profiles_load_and_are_clean(tmp_path):
     text = (ROOT / "config/profiles.example.json").read_text()
     assert not PRIVATE.search(text)
-    names = {p["name"] for p in Profiles(ROOT / "config/profiles.example.json").public()["profiles"]}
-    assert {"mock", "api", "local"} <= names
+    pr = Profiles(ROOT / "config/profiles.example.json")
+    # a new installation gets the demo only, whole and visible: no hidden models, nothing that costs money
+    assert [p["name"] for p in pr.public()["profiles"]] == ["mock"]
+    assert pr.public()["profiles"][0]["phase_models"] == {k: "mock/mockmodel" for k in "123456"}
+    assert "CODECOME_MODEL" not in pr.base()["profiles"]["mock"]["env"]
 
 
 def test_example_providers_load_and_are_clean():

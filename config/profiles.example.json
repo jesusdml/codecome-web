@@ -1,89 +1,21 @@
 {
-  "_note": "Local Ollama models (qwen-local, lynx-local below) point to a CUSTOM-TAGGED model, not the bare pulled tag - Ollama defaults new models to a small context window (often 4096), which is nowhere near enough for phases 4/5's agentic PoC work (prompts routinely exceed that). Create the tag once with a bigger num_ctx, e.g.: `ollama create lynx-alpha:32k -f Modelfile` where Modelfile is `FROM hf.co/alphalabz/LYNX-ALPHA-GGUF:Q4_K_M` + `PARAMETER num_ctx 32768`. Then add a matching entry under provider.local-ollama.models in config/opencode.json (CodeCome's own config, not this file) with the same tag and a `limit.context` matching num_ctx - opencode keeps its own allowlist of models per provider, independent of `ollama list`, so a new tag is invisible to it otherwise. Hardware: see README.md 'Requirements' - a model too small/quantized can run out of steam on phases 4/5 specifically (sustained agentic tool-use), not just be slow; test with a throwaway audit first.",
+  "_note": "One demo profile, 'mock': it runs the whole flow with no model and no cost. Create your own on the Settings page: every phase needs a model, from the providers you set up there.",
   "default": "mock",
   "profiles": {
     "mock": {
       "enabled": true,
       "env": {
-        "CODECOME_MODEL": "test/mockmodel",
         "MOCKLLM_PORT": "18080",
         "CODECOME_BUSY_STALL_TIMEOUT": "90",
         "CODECOME_ALLOW_NO_SANDBOX": "1"
-      }
-    },
-    "local": {
-      "enabled": true,
-      "env": {
-        "CODECOME_MODEL": "local-ollama/qwen3.5:9b-32k",
-        "CODECOME_BUSY_STALL_TIMEOUT": "1800"
-      }
-    },
-    "api": {
-      "enabled": true,
-      "env": {
-        "CODECOME_MODEL": "anthropic/claude-sonnet-5-5",
-        "CODECOME_BUSY_STALL_TIMEOUT": "600"
       },
-      "phase_env": {
-        "4": {
-          "CODECOME_MODEL": "anthropic/claude-opus-4-8"
-        },
-        "5": {
-          "CODECOME_MODEL": "anthropic/claude-opus-4-8"
-        },
-        "6": {
-          "CODECOME_MODEL": "anthropic/claude-opus-4-8"
-        }
-      }
-    }
-  },
-  "models": {
-    "sonnet-5-5": {
-      "label": "Sonnet 5.5",
-      "provider": "Anthropic",
-      "env": {
-        "CODECOME_MODEL": "anthropic/claude-sonnet-5-5"
-      }
-    },
-    "opus-5-5": {
-      "label": "Opus 5.5",
-      "provider": "Anthropic",
-      "env": {
-        "CODECOME_MODEL": "anthropic/claude-opus-5-5"
-      }
-    },
-    "opus-4-8": {
-      "label": "Opus 4.8",
-      "provider": "Anthropic",
-      "env": {
-        "CODECOME_MODEL": "anthropic/claude-opus-4-8"
-      }
-    },
-    "qwen-local": {
-      "label": "Qwen 3.5 9B",
-      "provider": "Ollama (local)",
-      "local": true,
-      "env": {
-        "CODECOME_MODEL": "local-ollama/qwen3.5:9b-32k"
-      }
-    },
-    "lynx-local": {
-      "label": "LYNX-ALPHA",
-      "provider": "Ollama (local)",
-      "local": true,
-      "phases": [
-        "4",
-        "5"
-      ],
-      "env": {
-        "CODECOME_MODEL": "local-ollama/lynx-alpha:32k"
-      }
-    },
-    "mock": {
-      "label": "Mock",
-      "provider": "test",
-      "env": {
-        "CODECOME_MODEL": "test/mockmodel"
+      "phase_models": {
+        "1": "mock/mockmodel",
+        "2": "mock/mockmodel",
+        "3": "mock/mockmodel",
+        "4": "mock/mockmodel",
+        "5": "mock/mockmodel",
+        "6": "mock/mockmodel"
       }
     }
   }

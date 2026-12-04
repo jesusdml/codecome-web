@@ -7,6 +7,8 @@ import { t, errText } from "/static/js/i18n.js";
 import { profileName } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { VersionCard } from "/static/js/components/VersionCard.js";
+import { ProfileNotice } from "/static/js/profiles.js";
+import { usePoll } from "/static/js/poll.js";
 
 const PH = ["1", "2", "3", "4", "5", "6"];
 const phTitle = k => `${k} · ${t(`phase.${k}.title`)}`;
@@ -166,26 +168,58 @@ function DiscoverModels({ provider, onDone }) {
   </div>`;
 }
 
-function ProviderModels({ provider, editable, onDone }) {
+const comboOf = m => m.provider_id + "/" + m.model;
+const available = (combos, v) => combos.some(m => comboOf(m) === v && m.launchable !== false);
+const incomplete = (p, combos) => PH.some(k => !available(combos, (p.phase_models || {})[k]));
+// The warning added to a removal: which profiles and phases lose their model.
+function usedBy(profiles, match) {
+  const hits = (profiles || []).map(p => [p.name, Object.entries(p.phase_models || {}).filter(([, v]) => match(v)).map(([k]) => k)])
+    .filter(([, phases]) => phases.length);
+  if (!hits.length) return "";
+  return "\n\n" + t("profiles.in_use", { list: hits.map(([n, ph]) => `${profileName(n)} (${ph.sort().join(", ")})`).join("; ") });
+}
+
+// While a phase is queued or running the server refuses changes to what it uses: say so beforehand.
+function LockNotice() {
+  const { data } = usePoll(() => api("/api/settings/model-lock"), 4000);
+  const job = data && data.job;
+  if (!job) return null;
+  return html`<div class="notice" role="status"><div class="notice-body">
+    <b>${t("models.locked_title")}</b>
+    <div class="small">${t("models.locked_text")} <a href=${"#/job/" + job.id}>#${job.id}</a></div>
+  </div></div>`;
+}
+
+function ProviderModels({ provider, profiles, editable, onDone }) {
+  const [err, setErr] = useState("");
   const models = Object.entries(provider.models || {});
-  const toggle = async (name, enabled) => {
-    const m = provider.models[name];
-    await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, label: m.label, enabled }) });
-    onDone();
+  const inUse = name => usedBy(profiles, v => v === `${provider.id}/${name}`);
+  const toggle = async (name, enabled, box) => {
+    const m = provider.models[name], used = enabled ? "" : inUse(name);
+    if (used && !confirm(t("providers.model_off_confirm", { name }) + used)) { box.checked = true; return; }
+    setErr("");
+    try {
+      await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, label: m.label, enabled }) });
+      onDone();
+    } catch (x) { box.checked = !enabled; setErr(x.message); }
   };
   const remove = async name => {
-    if (!confirm(t("providers.model_remove_confirm", { name }))) return;
-    await api(`/api/settings/providers/${provider.id}/models`, { method: "DELETE",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-    onDone();
+    if (!confirm(t("providers.model_remove_confirm", { name }) + inUse(name))) return;
+    setErr("");
+    try {
+      await api(`/api/settings/providers/${provider.id}/models`, { method: "DELETE",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      onDone();
+    } catch (x) { setErr(x.message); }
   };
   return html`<div>
+    ${err && html`<div class="c-bad small" role="alert">${err}</div>`}
     <div class="modellist">
       ${!models.length && html`<p class="small mut">${t("providers.model_none")}</p>`}
       ${models.map(([name, m]) => html`<div class=${"modelrow" + (m.enabled ? "" : " off")}>
         <input type="checkbox" disabled=${!editable} checked=${m.enabled} aria-label=${m.label}
-          onChange=${e => toggle(name, e.target.checked)} />
+          onChange=${e => toggle(name, e.target.checked, e.target)} />
         <b>${m.label}</b> <span class="mono small mut">${name}</span>
         ${editable && html`<button type="button" class="btn small danger outline" title=${t("providers.model_remove_hint")} onClick=${() => remove(name)}>${t("providers.model_remove")}</button>`}
       </div>`)}
@@ -200,8 +234,14 @@ function ProvidersCard({ d, onDone }) {
   const [open, setOpen] = useState(() => new Set()), [err, setErr] = useState("");
   const toggleOpen = id => setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const del = async p => {
-    if (!confirm(t("providers.delete_confirm", { label: p.label }))) return;
+    if (!confirm(t("providers.delete_confirm", { label: p.label }) + usedBy(d.profiles, v => v.startsWith(p.id + "/")))) return;
     try { await api(`/api/settings/providers/${p.id}`, { method: "DELETE" }); onDone(); }
+    catch (x) { setErr(x.message); }
+  };
+  const removeKey = async p => {
+    if (!confirm(t("providers.remove_key_confirm", { label: p.label }))) return;
+    setErr("");
+    try { await api(`/api/settings/providers/${p.id}/api-key`, { method: "DELETE" }); onDone(); }
     catch (x) { setErr(x.message); }
   };
   const close = () => { setAdding(false); setEditing(null); };
@@ -219,6 +259,8 @@ function ProvidersCard({ d, onDone }) {
           ${p.base_url && html`<span class="small mut">${p.base_url}</span>`}
           ${p.kind !== "mock" && html`<span class="small mut">${p.api_key && p.api_key.set
             ? t("providers.api_key_set_short", { masked: p.api_key.masked }) : t("providers.api_key_none")}</span>`}
+          ${p.kind !== "mock" && (p.has_api_key || (p.api_key && p.api_key.set)) && html`<button type="button"
+            class="btn small" onClick=${() => removeKey(p)}>${t("providers.remove_key")}</button>`}
           <span class="grow"></span>
           ${p.kind === "mock"
             ? html`<span class="small mut">${t("providers.mock_hint")}</span>`
@@ -229,7 +271,7 @@ function ProvidersCard({ d, onDone }) {
         ${open.has(p.id) && !(editing && editing.id === p.id) && html`<div class="providermodels">
           <h4 class="small mut">${t("providers.models_title")}</h4>
           <p class="small mut">${t("providers.models_hint")}</p>
-          <${ProviderModels} provider=${p} editable=${p.kind !== "mock"} onDone=${onDone} />
+          <${ProviderModels} provider=${p} profiles=${d.profiles} editable=${p.kind !== "mock"} onDone=${onDone} />
         </div>`}
       </div>`)}
     </div>
@@ -255,16 +297,15 @@ function ProfileCreateDialog({ combos, onClose, onDone }) {
     return () => document.removeEventListener("keydown", esc);
   }, []);
   const localPicked = Object.values(picks).some(v => (combos.find(m => m.provider_id + "/" + m.model === v) || {}).kind === "local");
+  const whole = !incomplete({ phase_models: picks }, combos);
   const save = async e => {
     e.preventDefault();
     setErr(""); setBusy(true);
-    const url = `/api/settings/profiles/${encodeURIComponent(name.trim())}`;
-    const put = (u, body) => api(u, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     try {
-      await put(url, { enabled, create: true });
-      for (const k of PH) if (picks[k]) await put(`${url}/phases/${k}`, { model: picks[k] });
+      await api(`/api/settings/profiles/${encodeURIComponent(name.trim())}`, { method: "PUT",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, create: true, phase_models: picks }) });
       onDone(); onClose();
-    } catch (x) { setErr(x.message); setBusy(false); onDone(); }  // a half-saved profile is shown, not hidden
+    } catch (x) { setErr(x.message); setBusy(false); }
   };
   return html`<div class="modalbg" onMouseDown=${e => { if (e.target === e.currentTarget) onClose(); }}>
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-new-title" onSubmit=${save}>
@@ -279,10 +320,11 @@ function ProfileCreateDialog({ combos, onClose, onDone }) {
           onChange=${v => setPicks({ ...picks, [k]: v })} />`)}
       </div>
       ${localPicked && html`<${LocalWarn} />`}
+      ${whole ? null : html`<p class="small mut">${t("profiles.need_all")}</p>`}
       ${err && html`<div class="c-bad small">${err}</div>`}
       <div class="modalbtns">
         <button type="button" class="btn" disabled=${busy} onClick=${onClose}>${t("assume.cancel")}</button>
-        <button class="btn primary" disabled=${busy || !name.trim()}>${t("profiles.save")}</button>
+        <button class="btn primary" disabled=${busy || !name.trim() || !whole}>${t("profiles.save")}</button>
       </div>
     </form>
   </div>`;
@@ -295,31 +337,23 @@ function PhaseSelect({ phase, value, combos, ro, onChange }) {
   const offered = combos.filter(m => m.kind !== "mock");
   const cur = combos.find(m => m.provider_id + "/" + m.model === value);
   const extra = value && !offered.includes(cur) ? [cur || { provider_id: value.split("/")[0], model: value.split("/").slice(1).join("/"), provider_label: value, label: "" }] : [];
+  const gone = value && !available(combos, value) ? " — " + t("profiles.unavailable") : "";
   return html`<div class=${"phaserow" + (value ? " " + tintClass(value, combos) : "")}>
     <span>${phTitle(phase)}</span>
     <select disabled=${ro} value=${value || ""} onChange=${e => onChange(e.target.value || null)}>
       <option value="">${t("settings.none")}</option>
       ${[...extra, ...offered].map(m => html`<option value=${m.provider_id + "/" + m.model}>
-        ${m.provider_label}${m.label ? " / " + m.label : ""}${m.kind === "local" ? " ⚠" : ""}</option>`)}
+        ${m.provider_label}${m.label ? " / " + m.label : ""}${m.kind === "local" ? " ⚠" : ""}${comboOf(m) === value ? gone : ""}</option>`)}
     </select>
   </div>`;
 }
 
-function PhaseRow({ profile, phase, combos, ro, onDone }) {
-  const pick = async value => {
-    await api(`/api/settings/profiles/${encodeURIComponent(profile.name)}/phases/${phase}`, { method: "PUT",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: value }) });
-    onDone();
-  };
-  return html`<${PhaseSelect} phase=${phase} value=${(profile.phase_models || {})[phase] || ""} combos=${combos} ro=${ro} onChange=${pick} />`;
-}
-
-// Edit popup: rename + enabled, and the "Assigned model per phase" grid that used to sit inline.
-// `profile` is looked up fresh from `d.profiles` by the caller on every render, so a phase pick
-// made inside this dialog (which saves instantly) shows up here right away, not just after closing.
+// Edit popup: name, enabled and the model of each phase, saved together and only when every phase has one.
 function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
   const [name, setName] = useState(profile.name);
   const [enabled, setEnabled] = useState(profile.enabled);
+  const [picks, setPicks] = useState({ ...(profile.phase_models || {}) });
+  const whole = !incomplete({ phase_models: picks }, combos);
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   useEffect(() => {
     const esc = e => { if (e.key === "Escape") onClose(); };
@@ -327,14 +361,14 @@ function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
     return () => document.removeEventListener("keydown", esc);
   }, []);
   const localPicked = PH.some(k => {
-    const cur = (profile.phase_models || {})[k];
+    const cur = picks[k];
     const m = cur && combos.find(x => x.provider_id + "/" + x.model === cur);
     return m && m.kind === "local";
   });
   const save = async e => {
     e.preventDefault();
     setErr(""); setBusy(true);
-    const body = { enabled };
+    const body = { enabled, phase_models: picks };
     if (name !== profile.name) body.new_name = name;
     try {
       await api(`/api/settings/profiles/${profile.name}`, { method: "PUT",
@@ -351,13 +385,15 @@ function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
         ${t("settings.enabled")}</label>
       <p class="small mut">${t("settings.defaults")}. ${t("settings.defaults_hint")}</p>
       <div class="phasegrid">
-        ${PH.map(k => html`<${PhaseRow} profile=${profile} phase=${k} combos=${combos} ro=${ro} onDone=${onDone} />`)}
+        ${PH.map(k => html`<${PhaseSelect} phase=${k} value=${picks[k] || ""} combos=${combos} ro=${ro || busy}
+          onChange=${v => setPicks({ ...picks, [k]: v })} />`)}
       </div>
       ${localPicked && html`<${LocalWarn} />`}
+      ${whole ? null : html`<p class="small mut">${t("profiles.need_all")}</p>`}
       ${err && html`<div class="c-bad small">${err}</div>`}
       <div class="modalbtns">
         <button type="button" class="btn" disabled=${busy} onClick=${onClose}>${t("assume.close")}</button>
-        <button class="btn primary" disabled=${busy || ro}>${t("profiles.save")}</button>
+        <button class="btn primary" disabled=${busy || ro || !whole}>${t("profiles.save")}</button>
       </div>
     </form>
   </div>`;
@@ -392,13 +428,14 @@ function ActivateDialog({ profile, onClose, onDone }) {
   </div>`;
 }
 
-function ProfileRow({ profile, isActive, onActivate, onEdit, onDelete }) {
+function ProfileRow({ profile, combos, isActive, onActivate, onEdit, onDelete }) {
   return html`<div class="profilerow">
     <b>${profileName(profile.name)}</b>${profileName(profile.name) !== profile.name && html` <span class="mono small mut">${profile.name}</span>`}
     ${!profile.enabled && html`<span class="small mut">${t("profile.disabled_suffix")}</span>`}
     ${isActive && html`<span class="tag ok">${t("settings.is_active")}</span>`}
+    ${incomplete(profile, combos) && html`<span class="tag local">${t("profiles.incomplete")}</span>`}
     <span class="grow"></span>
-    ${!isActive && html`<button type="button" class="btn small" onClick=${onActivate}>${t("settings.make_active")}</button>`}
+    ${!isActive && !incomplete(profile, combos) && html`<button type="button" class="btn small" onClick=${onActivate}>${t("settings.make_active")}</button>`}
     <button type="button" class="btn small" onClick=${onEdit}>${t("profiles.edit")}</button>
     ${!isActive && html`<button type="button" class="btn small danger outline" onClick=${onDelete}>${t("archive.delete")}</button>`}
   </div>`;
@@ -415,11 +452,14 @@ function ProfilesCard({ d, onDone }) {
   };
   const editingProfile = editingName && d.profiles.find(p => p.name === editingName);
   const activatingProfile = activating && d.profiles.find(p => p.name === activating);
+  const active = d.profiles.find(p => p.name === d.default_profile);
+  const lacking = active ? PH.filter(k => !available(d.enabled_models, (active.phase_models || {})[k])) : [];
   return html`<section class="learn">
     <h3>${t("profiles.title")}</h3>
     <p class="small mut">${t("profiles.hint")}</p>
+    ${active && html`<${ProfileNotice} name=${active.name} phases=${lacking} />`}
     <div class="profilelist">
-      ${d.profiles.map(p => html`<${ProfileRow} profile=${p} isActive=${p.name === d.default_profile}
+      ${d.profiles.map(p => html`<${ProfileRow} profile=${p} combos=${d.enabled_models} isActive=${p.name === d.default_profile}
         onActivate=${() => setActivating(p.name)} onEdit=${() => setEditingName(p.name)} onDelete=${() => del(p.name)} />`)}
     </div>
     ${err && html`<div class="c-bad small">${err}</div>`}
@@ -452,6 +492,7 @@ export function Settings() {
                 [t("settings.term_active", { name: profileName(d.default_profile) }), "tc-green"]] }} />
     ${ro && html`<div class="banner">${t("settings.readonly")}</div>`}
 
+    ${d.can_edit && html`<${LockNotice} />`}
     ${d.can_edit && html`<${ProvidersCard} d=${d} onDone=${load} />`}
     ${d.can_edit && html`<${ProfilesCard} d=${d} onDone=${load} />`}
 

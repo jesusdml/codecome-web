@@ -91,8 +91,7 @@ def test_the_web_key_of_the_chosen_anthropic_provider_reaches_opencode(pr, tmp_p
     pr.write_provider("Team A", kind="anthropic", label="A", base_url=None, has_api_key=True)
     pr.set_model("Team A", "claude-x")
     profiles = Profiles(tmp_path / "profiles.json", providers=pr)
-    profiles.write_profile("p")
-    profiles.set_phase_model("p", "1", "Team A/claude-x")
+    profiles.write_profile("p", phase_models={k: "Team A/claude-x" for k in "123456"})
     env = profiles.env("p", "phase-1")
     assert env[ANTHROPIC_KEY_FROM] == "CCW_TEAM_A_API_KEY"
     launch = {**env, "CCW_TEAM_A_API_KEY": "web", "ANTHROPIC_API_KEY": "from-worker-env"}
@@ -134,3 +133,52 @@ def test_a_provider_whose_name_starts_with_a_digit_is_cleaned_up_too(pr, tmp_pat
     assert oc(tmp_path)[pid]["models"] == {}
     pr.delete_provider("4090 box")
     assert pid not in oc(tmp_path)
+
+
+def test_similar_names_and_shared_addresses_get_their_own_entry(pr, tmp_path):
+    a = pr.write_provider("Ollama del portatil A", kind="local", label="A", base_url="http://a.test/v1")
+    b = pr.write_provider("Ollama del portatil B", kind="local", label="B", base_url="http://b.test/v1")
+    c = pr.write_provider("Account", kind="local", label="C", base_url="http://a.test/v1", has_api_key=True)
+    ids = [x["opencode_provider_id"] for x in (a, b, c)]
+    assert len(set(ids)) == 3
+    assert [oc(tmp_path)[i]["options"]["baseURL"] for i in ids] == ["http://a.test/v1", "http://b.test/v1", "http://a.test/v1"]
+    again = pr.write_provider("Ollama del portatil B", kind="local", label="B2", base_url="http://b.test/v1")
+    assert again["opencode_provider_id"] == ids[1]
+
+
+def test_entries_shared_by_an_older_version_are_separated_at_start(pr, tmp_path):
+    pr.write_provider("One", kind="local", label="One", base_url="http://one.test/v1")
+    pr.write_provider("Two", kind="local", label="Two", base_url="http://two.test/v1")
+    data = json.loads((tmp_path / "providers.json").read_text())
+    data["providers"]["Two"]["opencode_provider_id"] = data["providers"]["One"]["opencode_provider_id"]
+    (tmp_path / "providers.json").write_text(json.dumps(data))
+    pr.sync_opencode()
+    got = {p["id"]: p["opencode_provider_id"] for p in pr.admin_view()["providers"] if p["kind"] == "local"}
+    assert got["One"] != got["Two"]
+    assert {k: oc(tmp_path)[v]["options"]["baseURL"] for k, v in got.items()} == {
+        "One": "http://one.test/v1", "Two": "http://two.test/v1"}
+
+
+def test_removing_a_key_keeps_the_provider_and_drops_the_reference(pr, tmp_path):
+    pid = lab(pr, has_api_key=True)
+    pr.set_model("Lab", "m1")
+    pr.forget_api_key("Lab")
+    assert "apiKey" not in oc(tmp_path)[pid]["options"] and "m1" in oc(tmp_path)[pid]["models"]
+    assert next(p for p in pr.admin_view()["providers"] if p["id"] == "Lab")["has_api_key"] is False
+
+
+def test_models_that_lived_in_profiles_json_become_visible_assignments(pr, tmp_path):
+    pid = lab(pr)
+    pr.set_model("Lab", "m1")
+    (tmp_path / "profiles.json").write_text(json.dumps({"default": "mock", "profiles": {
+        "mock": {"env": {"CODECOME_MODEL": "test/mockmodel", "MOCKLLM_PORT": "1"}},
+        "api": {"env": {"CODECOME_MODEL": "anthropic/not-in-settings"},
+                "phase_env": {"4": {"CODECOME_MODEL": f"{pid}/m1"}}}}}))
+    profiles = Profiles(tmp_path / "profiles.json", providers=pr)
+    assert profiles.adopt_env_models() == [f"mock: {k}" for k in "123456"] + ["api: 4"]
+    d = profiles.base()["profiles"]
+    assert d["mock"]["phase_models"] == {k: "mock/mockmodel" for k in "123456"}
+    assert d["mock"]["env"] == {"MOCKLLM_PORT": "1"}
+    assert d["api"]["phase_models"] == {"4": "Lab/m1"} and d["api"]["phase_env"] == {}
+    assert profiles.missing_phases(d["api"]["phase_models"]) == ["1", "2", "3", "5", "6"]
+    assert profiles.adopt_env_models() == []

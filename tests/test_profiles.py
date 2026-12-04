@@ -15,16 +15,18 @@ from app.jobs import JobDB
 from app.profiles import Profiles, ProfileError
 from app.providers import Providers
 from app.runner import Runner
+from tests.conftest import ALL_MOCK
 from tests.test_api import FIX, PW
 
 FAKE = str(Path(__file__).parent / "fake_phase.py")
 GOOD = {"default": "mock", "profiles": {
-    "mock": {"enabled": True, "env": {"CODECOME_MODEL": "test/mockmodel", "MOCKLLM_PORT": "18080"}},
-    "local": {"enabled": False, "env": {"CODECOME_MODEL": "local-ollama/x"}},
+    "mock": {"enabled": True, "env": {"MOCKLLM_PORT": "18080"}, "phase_models": ALL_MOCK},
+    "local": {"enabled": False, "env": {}, "phase_models": ALL_MOCK},
 }}
 
 
 def mk(tmp_path, data, providers=None):
+    providers = providers or Providers(tmp_path / "providers.json")  # without one a pick cannot be resolved
     p = tmp_path / "profiles.json"
     p.write_text(json.dumps(data) if not isinstance(data, str) else data)
     return Profiles(p, providers=providers)
@@ -49,8 +51,9 @@ def test_resolve_default_named_unknown_and_disabled(tmp_path):
 def test_public_view_never_contains_variables(tmp_path):
     pub = mk(tmp_path, GOOD).public()
     assert pub == {"default": "mock", "profiles": [
-        {"name": "mock", "enabled": True, "phase_models": {}}, {"name": "local", "enabled": False, "phase_models": {}}]}
-    assert "test/mockmodel" not in json.dumps(pub)
+        {"name": "mock", "enabled": True, "phase_models": ALL_MOCK},
+        {"name": "local", "enabled": False, "phase_models": ALL_MOCK}]}
+    assert "18080" not in json.dumps(pub)
 
 
 @pytest.mark.parametrize("bad", [
@@ -99,6 +102,7 @@ def test_repo_profiles_file_is_valid_and_translated():
     pr = Profiles(cfg / "profiles.json" if (cfg / "profiles.json").exists() else cfg / "profiles.example.json")
     names = [p["name"] for p in pr.public()["profiles"]]
     en = json.loads((Path(main.__file__).parent / "locales" / "en.json").read_text(encoding="utf-8"))
+    assert all(pr.missing_phases(p["phase_models"]) == [] for p in pr.public()["profiles"]) or (cfg / "profiles.json").exists()
     assert pr.public()["default"] in names and all(f"profile.{n}" in en for n in names)
 
 
@@ -198,17 +202,17 @@ def test_api_reports_invalid_profiles_file(c, tmp_path):
 
 # ---------- per-phase env overrides (unrelated to the model pick) ----------
 PHASED = {"default": "api", "profiles": {"api": {"enabled": True,
-    "env": {"CODECOME_MODEL": "anthropic/cheap", "CODECOME_BUSY_STALL_TIMEOUT": "600"},
-    "phase_env": {"5": {"CODECOME_MODEL": "anthropic/strong"}}}}}
+    "env": {"CODECOME_MODEL": "anthropic/hidden", "CODECOME_BUSY_STALL_TIMEOUT": "600"},
+    "phase_env": {"5": {"CODECOME_BUSY_STALL_TIMEOUT": "900"}},
+    "phase_models": ALL_MOCK}}}
 
 
 def test_phase_env_overrides_only_its_phase(tmp_path):
     pr = mk(tmp_path, PHASED)
-    assert pr.env("api", "phase-1")["CODECOME_MODEL"] == "anthropic/cheap"
-    assert pr.env("api", "phase-4")["CODECOME_MODEL"] == "anthropic/cheap"
-    five = pr.env("api", "phase-5")
-    assert five["CODECOME_MODEL"] == "anthropic/strong" and five["CODECOME_BUSY_STALL_TIMEOUT"] == "600"
-    assert pr.env("api")["CODECOME_MODEL"] == "anthropic/cheap"
+    assert pr.env("api", "phase-1")["CODECOME_BUSY_STALL_TIMEOUT"] == "600"
+    assert pr.env("api", "phase-5")["CODECOME_BUSY_STALL_TIMEOUT"] == "900"
+    # a model in the variables is never used: only the phase's own assignment
+    assert pr.env("api", "phase-1")["CODECOME_MODEL"] == "test/mockmodel" and "CODECOME_MODEL" not in pr.env("api")
     assert "phase_env" not in json.dumps(pr.public())
 
 
@@ -228,7 +232,7 @@ def test_runner_applies_the_phase_override(tmp_path):
     jid = db.enqueue("phase-1", None, "ana", ItemDB(FIX), "api")
     runner.run(db.claim_next(tmp_path / "logs"))
     log = Path(db.get(jid)["log_path"]).read_text()
-    assert "anthropic/cheap" in log and "anthropic/strong" not in log
+    assert "MODEL=test/mockmodel" in log and "STALL=600" in log and "anthropic/hidden" not in log
 
 
 # ---------- per-phase MODEL PICK: "<provider_id>/<model>" combos from app/providers.py ----------
@@ -248,10 +252,13 @@ def test_phase_model_pick_resolves_to_the_real_codecome_model(tmp_path):
     pr.set_phase_model("api", "5", "cloud/strong")
     assert pr.env("api", "phase-1")["CODECOME_MODEL"] == "anthropic/cheap"
     assert pr.env("api", "phase-5")["CODECOME_MODEL"] == "anthropic/strong"
-    assert "CODECOME_MODEL" not in pr.env("api", "phase-2")  # no pick for this phase, no override
+    with pytest.raises(ProfileError) as e:
+        pr.env("api", "phase-2")  # no model assigned: it does not launch
+    assert e.value.code == "phase_without_model"
     assert pr.public()["profiles"][0]["phase_models"] == {"1": "cloud/cheap", "5": "cloud/strong"}
-    pr.set_phase_model("api", "1", None)  # clears it
-    assert "1" not in pr.public()["profiles"][0]["phase_models"]
+    with pytest.raises(ProfileError) as e:
+        pr.set_phase_model("api", "1", None)  # a phase is never left without one by hand
+    assert e.value.code == "phase_model_required"
 
 
 def test_job_model_override_wins_over_the_profiles_own_pick(tmp_path):
@@ -275,7 +282,7 @@ def test_phase_model_pick_is_checked_against_enabled_models(tmp_path):
         pr.env("api", "phase-2", "cloud/off")
 
 
-def test_api_sets_and_clears_a_phase_model(c):
+def test_api_sets_a_phase_model_and_never_clears_it(c):
     r = c.put("/api/settings/providers/cloud", json={"kind": "anthropic", "label": "Cloud", "base_url": None})
     assert r.status_code == 201
     c.put("/api/settings/providers/cloud/models", json={"name": "cheap"})
@@ -284,8 +291,7 @@ def test_api_sets_and_clears_a_phase_model(c):
     prof = next(p for p in r.json()["profiles"] if p["name"] == "mock")
     assert prof["phase_models"]["1"] == "cloud/cheap"
     r = c.put("/api/settings/profiles/mock/phases/1", json={"model": None})
-    prof = next(p for p in r.json()["profiles"] if p["name"] == "mock")
-    assert "1" not in prof["phase_models"]
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "phase_model_required"
     bad = c.put("/api/settings/profiles/mock/phases/1", json={"model": "cloud/nope"})
     assert bad.status_code == 400 and bad.json()["detail"]["code"] == "model_not_found"
 
@@ -303,9 +309,14 @@ def test_api_stores_the_model_and_rejects_bad_ones(c):
 
 def test_write_profile_creates_and_edits(tmp_path):
     pr = mk(tmp_path, GOOD)
-    pr.write_profile("newone")
+    with pytest.raises(ProfileError) as e:
+        pr.write_profile("newone")  # no models: not saved
+    assert e.value.code == "profile_incomplete" and "newone" not in pr.base()["profiles"]
+    with pytest.raises(ProfileError):
+        pr.write_profile("newone", phase_models={k: v for k, v in ALL_MOCK.items() if k != "6"})
+    pr.write_profile("newone", phase_models=ALL_MOCK)
     d = pr.base()
-    assert d["profiles"]["newone"] == {"enabled": True, "env": {}, "phase_env": {}, "phase_models": {}}
+    assert d["profiles"]["newone"] == {"enabled": True, "env": {}, "phase_env": {}, "phase_models": ALL_MOCK}
     pr.write_profile("newone", enabled=False)
     assert pr.base()["profiles"]["newone"]["enabled"] is False
 
@@ -313,7 +324,7 @@ def test_write_profile_creates_and_edits(tmp_path):
 def test_write_profile_preserves_existing_env_when_editing(tmp_path):
     pr = mk(tmp_path, GOOD)
     pr.write_profile("mock", enabled=False)
-    assert pr.base()["profiles"]["mock"]["env"]["CODECOME_MODEL"] == "test/mockmodel"  # untouched
+    assert pr.base()["profiles"]["mock"]["env"]["MOCKLLM_PORT"] == "18080"  # untouched
     pr.write_profile("mock", enabled=True)
 
 
@@ -331,7 +342,7 @@ def test_write_profile_rejects_bad_name(tmp_path, bad):
 @pytest.mark.parametrize("ok", ["Capitalized", "with spaces", "Déjà Vu", "123starts-with-digit"])
 def test_write_profile_accepts_free_form_names(tmp_path, ok):
     pr = mk(tmp_path, GOOD)
-    pr.write_profile(ok)
+    pr.write_profile(ok, phase_models=ALL_MOCK)
     assert ok in pr.base()["profiles"]
 
 
@@ -350,7 +361,7 @@ def test_rename_profile_accepts_a_capitalized_name(tmp_path):
 
 def test_delete_profile(tmp_path):
     pr = mk(tmp_path, GOOD)  # default="mock", also has "local"
-    pr.write_profile("third")  # so "mock" deleting isn't also last_profile
+    pr.write_profile("third", phase_models=ALL_MOCK)  # so "mock" deleting isn't also last_profile
     pr.delete_profile("local")
     assert "local" not in pr.base()["profiles"]
     with pytest.raises(ProfileError) as e:
@@ -376,7 +387,8 @@ def test_profile_crud_api_is_admin_only(c, monkeypatch):
 
 
 def test_profile_crud_api(c):
-    r = c.put("/api/settings/profiles/newone", json={})
+    assert c.put("/api/settings/profiles/newone", json={}).json()["detail"]["code"] == "profile_incomplete"
+    r = c.put("/api/settings/profiles/newone", json={"phase_models": ALL_MOCK})
     assert r.status_code == 201
     assert any(p["name"] == "newone" for p in r.json()["profiles"])
     r = c.put("/api/settings/profiles/newone", json={"new_name": "renamed"})
@@ -409,13 +421,13 @@ def test_add_profile_dialog_never_edits_an_existing_one(c):
     r = c.put("/api/settings/profiles/mock", json={"create": True, "enabled": False})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "profile_exists"
     assert next(p for p in c.get("/api/settings").json()["profiles"] if p["name"] == "mock")["enabled"] is True
-    r = c.put("/api/settings/profiles/Brand New one", json={"create": True})
+    r = c.put("/api/settings/profiles/Brand New one", json={"create": True, "phase_models": ALL_MOCK})
     assert r.status_code == 201 and any(p["name"] == "Brand New one" for p in r.json()["profiles"])
 
 
 def test_rename_accepts_the_same_length_as_a_name(c):
     long = "A profile name that is longer than 24 chars"
-    r = c.put("/api/settings/profiles/newbie", json={"create": True})
+    r = c.put("/api/settings/profiles/newbie", json={"create": True, "phase_models": ALL_MOCK})
     assert r.status_code == 201
     r = c.put("/api/settings/profiles/newbie", json={"new_name": long})
     assert r.status_code == 201 and any(p["name"] == long for p in r.json()["profiles"])

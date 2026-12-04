@@ -323,6 +323,7 @@
   .discoverbox { margin-top:8px; }
   .discoverbox label.check { padding:3px 0; }
   .mpick.local { border-color:var(--warn); color:var(--warn); }
+  .mpick.gone { border-color:var(--bad); color:var(--bad); }
   .settings .toolbar { display:flex; align-items:center; gap:10px; margin:8px 0 20px; }
   /* exploit recording player (text terminal, no third-party code) */
   figure.cast { margin:12px 0 18px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#0d1117; outline:none; }

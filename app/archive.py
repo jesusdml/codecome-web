@@ -258,7 +258,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
         if usage is not None and phase_jobs:
             try:  # bookkeeping only: never block an archive on it
                 spent, used, tok = usage([j["id"] for j in phase_jobs])
-                usd, models, tokens = round(spent, 4), [str(m)[:60] for m in used][:6], int(tok)
+                usd, models, tokens = round(spent, 4), [str(m)[:100] for m in used][:6], int(tok)
             except Exception:
                 usd, models, tokens = None, [], None
         usage_steps = []
@@ -507,7 +507,7 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
             log(f"restored {len(moves)} files, {back} jobs (+{len(restored)} re-created), {len(marks)} assumed, {usage_rows} usage rows replayed")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        return {"archive": aid, "files": len(moves), "jobs": back, "assumed": len(marks), "config": config,
+        return {"archive": aid, "files": len(moves), "jobs": back + len(restored), "assumed": len(marks), "config": config,
                 **({"skipped": left_out[:SKIPPED_SHOWN], "skipped_count": len(left_out)} if left_out else {})}
 
     return rescue

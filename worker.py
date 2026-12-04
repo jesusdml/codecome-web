@@ -10,7 +10,7 @@ import signal
 from pathlib import Path
 
 from app import oneshot, uploads
-from app.jobs import JobDB
+from app.jobs import CodedError, JobDB
 from app.maintenance import make_handlers
 from app.ledger import Ledger
 from app.profiles import Profiles
@@ -46,6 +46,11 @@ if __name__ == "__main__":
             print(f"opencode.json: added {name}", flush=True)
     except ProviderError as e:
         print(f"providers: {e.code}", flush=True)
+    try:  # models that only lived in profiles.json become visible, per-phase assignments
+        for moved in profiles.adopt_env_models():
+            print(f"profiles.json: model now assigned in Settings: {moved}", flush=True)
+    except CodedError as e:
+        print(f"profiles: {e.code}", flush=True)
     # Leftovers of a crash: secrets of jobs that never ran, half-extracted staging dirs.
     oneshot.sweep(DATA / "secrets")
     cleanup_staging(ROOT)
@@ -53,8 +58,9 @@ if __name__ == "__main__":
     store = Path(os.environ.get("CODECOME_ARCHIVES", "/opt/codecome-archives"))
     def usage(job_ids):  # what an audit's jobs spent, with which models, and how many tokens (archive card)
         total = ledger.usage(job_ids=job_ids)["total"]
-        return (total["cost"], [g["key"] for g in ledger.usage(job_ids=job_ids, group="model")["groups"]],
-                sum(total["tokens"].values()))
+        ran = [providers.combo_name(s["provider"], s["model"])  # as Settings names them, kept with the archive
+               for s in ledger.export_steps(job_ids) if s["model"] and not s["synthetic"]]
+        return total["cost"], list(dict.fromkeys(ran)), sum(total["tokens"].values())
     maintenance = make_handlers(ROOT, DATA, store=store, db=db, usage=usage, api_keys_path=API_KEYS_PATH,
                                 providers=providers, ledger=ledger)
     work_loop(db, Runner(db, ROOT, profiles=profiles, ledger=ledger, maintenance=maintenance,

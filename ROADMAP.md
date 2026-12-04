@@ -25,6 +25,8 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
 - **v1.2.3** — Local models and the Anthropic key set in Settings reach opencode; changes to providers
   and models are carried everywhere; Settings shows the version and checks for updates; one-line
   install (`get.sh`).
+- **v1.2.4** — Review of models and keys: every phase has its own visible model; keys never reach
+  another provider; what a run used is shown and kept; a rescue offers its profile back.
 
 ## Still planned — Administration
 

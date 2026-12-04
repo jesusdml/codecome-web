@@ -116,7 +116,7 @@ def seed_config(cfg: Path) -> None:
     }}
     combo = {"local": f"ollama-gpu/{LOCAL_MODEL}", "sonnet": f"anthropic/{MODEL}", "opus": f"anthropic/{EXPLOIT_MODEL}"}
     profiles = {"default": PROFILE, "profiles": {
-        "mock": {"env": {"CODECOME_MODEL": "test/mockmodel"},
+        "mock": {"env": {},
                  "phase_models": {k: "mock/mockmodel" for k in ("1", "2", "3", "4", "5", "6")}},
         PROFILE: {"env": {}, "phase_models": {"1": combo["local"], "2": combo["local"], "3": combo["local"],
                                               "4": combo["sonnet"], "5": combo["opus"], "6": combo["opus"]}},

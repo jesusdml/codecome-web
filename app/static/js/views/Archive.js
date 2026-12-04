@@ -8,6 +8,7 @@ import { usePoll } from "/static/js/poll.js";
 import { STATUSES, chip } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { modelIdLabel } from "/static/js/profiles.js";
+import { RescuedModels } from "/static/js/components/RescuedModels.js";
 import { AuditDialog, LeftOut } from "/static/js/components/AuditActions.js";
 
 // Archive: the history of archived audits, read from the worker's unencrypted cards.
@@ -37,6 +38,7 @@ function RescueDialog({ a, onClose }) {
   }, [busy, ok]);
   const go = async e => {
     e.preventDefault();
+    if (ok) return;  // Enter in the fields shown afterwards must not submit again
     setErr(""); setBusy(true);
     try {
       const r = await post(`/api/archives/${a.id}/rescue`, { password: pw });
@@ -48,14 +50,14 @@ function RescueDialog({ a, onClose }) {
     setBusy(false);
   };
   return html`<div class="modalbg" onMouseDown=${e => { if (e.target === e.currentTarget && !busy) onClose(!!ok); }}>
-    <form class="modal" role="dialog" aria-modal="true" aria-labelledby="rescue-title" onSubmit=${go}>
+    <form class=${"modal" + (ok ? " wide" : "")} role="dialog" aria-modal="true" aria-labelledby="rescue-title" onSubmit=${go}>
       <h3 id="rescue-title"><${Icon} name="box" /> ${t("rescue.title")} <span class="mut">· ${a.project || a.id}</span></h3>
       <p class="small mut mono">${a.id}</p>
       ${ok ? html`
         <p class="c-ok">${t("rescue.done", { files: ok.files, jobs: ok.jobs, assumed: ok.assumed })}</p>
         ${ok.config === "kept_current" && html`<p class="small c-warn">${t("rescue.config_kept")}</p>`}
         <${LeftOut} res=${ok} />
-        <div class="modalbtns"><a class="btn primary" href="#/">${t("report.back")} →</a></div>` : html`
+        <${RescuedModels} />` : html`
         <p class="small">${t("rescue.hint")}</p>
         <label class="small"><b>${t("rescue.password")}</b>
           <input ref=${box} type="password" class="pwfield" autocomplete="off" disabled=${busy} value=${pw}
@@ -146,7 +148,7 @@ export function Archive() {
           <div class="mut">${t("archive.encrypted", { size: size(a.size) })}</div></td>
         <td class="mono small">${a.tokens == null ? "—" : fmtTokens(a.tokens)}</td>
         <td class="mono small">${a.cost_usd == null ? "—" : "$" + a.cost_usd.toFixed(2)}
-          ${a.models && a.models.length ? html`<div class="mut models">${a.models.map(modelIdLabel).join(" · ")}</div>` : null}</td>
+          ${a.models && a.models.length ? html`<div class="mut models">${a.models.map(m => html`<div>${m.includes("/") ? m : modelIdLabel(m)}</div>`)}</div>` : null}</td>
         <td class="actions">${d.can_rescue && html`<button class="btn small primary" disabled=${!d.workspace_empty}
             title=${d.workspace_empty ? t("rescue.hint_short") : t("rescue.not_empty")} onClick=${() => setRescuing(a)}>
             <${Icon} name="box" /> ${t("rescue.btn")}</button> `}

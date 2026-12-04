@@ -12,6 +12,7 @@ from app.auth import Auth, hash_password
 from app.gates import BLOCKING, GateResult, GateRunner, clean, launch_reasons
 from app.itemdb import ItemDB
 from app.jobs import JobDB
+from tests.conftest import complete_profiles
 from tests.test_api import FIX, PW
 from tests.test_audit import finding, phase1a, phase1b, phase1c, put
 
@@ -176,6 +177,7 @@ def api(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "db", ItemDB(root))
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
+    monkeypatch.setattr(main, "profiles", complete_profiles(tmp_path))
     c = TestClient(main.app)
     assert c.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
     return c, root

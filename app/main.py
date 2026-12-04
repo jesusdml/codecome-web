@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from .auth import COOKIE, SESSION_TTL, Auth
 from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validate_id
 from .ledger import GROUPS, Ledger
-from .audit_view import build_audit, build_phase, project_name
+from .audit_view import build_audit, build_phase, models_used, project_name
 from .docs import DocError, Docs, md_tree, read_safe
 from . import __version__, apikeys, archive_store, oneshot, updates, uploads
 from .archive import has_content
@@ -54,6 +54,7 @@ SAMPLE_DIR = Path(__file__).resolve().parent.parent / "config" / "mock" / "sampl
 UPLOADS_DIR = DATA_DIR / "uploads"  # archives waiting for the worker to extract them into src/
 ARCHIVES_DIR = Path(os.environ.get("CODECOME_ARCHIVES", "/opt/codecome-archives"))  # written by the worker only
 UPLOAD_MAX = int(os.environ.get("CODECOME_UPLOAD_MAX_MB", "500")) * 1024 * 1024
+KEY_WAIT = float(os.environ.get("CODECOME_KEY_WAIT", "5"))  # seconds a settings request waits for the worker
 gates = GateRunner(CODECOME_ROOT)
 ledger = Ledger(DATA_DIR / "ledger.db", readonly=True)  # only the worker writes it
 LANGS = ("en", "es", "de", "fr", "ca", "gl", "eu")  # closed list: a locale file name is never built from request text
@@ -310,12 +311,10 @@ def _api_key_status(names) -> dict:
     maintenance job that actually succeeded for each of the given (never request-controlled) key
     names - either the System card's fixed `apikeys.ALLOWED_KEYS`, or a profile's own derived one."""
     names = set(names)
-    rows = sorted(jobs.list_jobs(None, action="set_api_key") + jobs.list_jobs(None, action="delete_api_key"),
-                 key=lambda j: j["id"])
     out: dict = {}
-    for j in rows:
+    for j in jobs.key_history():
         r = j.get("result")
-        if j["status"] != "done" or not r or r.get("name") not in names:
+        if not r or r.get("name") not in names:
             continue
         out[r["name"]] = {"set": True, "masked": r.get("masked"), "set_at": r.get("set_at")} \
             if j["action"] == "set_api_key" else {"set": False}
@@ -601,6 +600,7 @@ def create_job(body: JobBody, user: str = Depends(require_user)):
             raise api_error(403, "model_forbidden")
         build_argv(body.action, body.finding)  # validates action and id before anything runs
         model = profiles.check_model(body.model, body.action)
+        profiles.env(profile, body.action, model)  # every phase needs its own model, chosen and available
         # D5: the UI is not the only guardian. Structural problems that `enqueue` already reports with
         # their own codes (wrong finding state, duplicate) pass through; the rest blocks here.
         reasons = launch_reasons(body.action, body.finding, root=CODECOME_ROOT, jobs=jobs.list_jobs(None),
@@ -622,11 +622,47 @@ def create_job(body: JobBody, user: str = Depends(require_user)):
         job_id = jobs.enqueue(body.action, body.finding, user, db, profile, model)
     except DuplicateJob as e:
         raise api_error(409, e.code, **e.params)
-    except ProfileError as e:
+    except (ProfileError, ProviderError) as e:
         raise api_error(400, e.code, **e.params)
     except (InvalidJob, InvalidFindingId) as e:
         raise api_error(400, getattr(e, "code", "invalid_finding_id"), **getattr(e, "params", {}))
     return {"id": job_id}
+
+
+def _model_lock() -> dict | None:
+    """While a phase is queued or running, what it launches with stays as it is (user, 2026-12-04):
+    the active profile, the profiles of those jobs, and every model and provider they use."""
+    runs = jobs.model_jobs()
+    if not runs:
+        return None
+    prof = profiles.public()
+    names = {prof["default"], *(j["profile"] or prof["default"] for j in runs)}
+    combos = {j["model"] for j in runs if j["model"]}
+    for p in prof["profiles"]:
+        if p["name"] in names:
+            combos.update(p["phase_models"].values())
+    first = runs[0]
+    return {"id": first["id"], "action": first["action"], "profiles": names, "combos": combos}
+
+
+def _refuse_locked(*, profile: str | None = None, model: str | None = None, provider: str | None = None,
+                   switching: bool = False) -> None:
+    try:
+        lock = _model_lock()
+    except ProfileError as e:
+        raise api_error(500, e.code, **e.params)
+    if lock and (switching or profile in lock["profiles"] or model in lock["combos"]
+                 or any(c.partition("/")[0] == provider for c in lock["combos"])):
+        raise api_error(409, "models_locked", id=lock["id"])
+
+
+@protected.get("/settings/model-lock")
+def get_model_lock():
+    try:
+        lock = _model_lock()
+    except ProfileError as e:
+        raise api_error(500, e.code, **e.params)
+    return {"job": lock and {"id": lock["id"], "action": lock["action"]}}
 
 
 @protected.put("/settings", dependencies=[Depends(same_origin)])
@@ -639,6 +675,14 @@ def put_settings(body: dict, user: str = Depends(require_user)):
         raise api_error(500, e.code, **e.params)
     except SettingsError as e:
         raise api_error(400, e.code, **e.params)
+    wanted = clean["active_profile"]
+    if (wanted or profiles.base()["default"]) != profiles.public()["default"]:
+        _refuse_locked(switching=True)
+    if wanted:
+        picks = next(p["phase_models"] for p in profiles.admin_view()["profiles"] if p["name"] == wanted)
+        missing = profiles.missing_phases(picks)
+        if missing:
+            raise api_error(400, "profile_incomplete", name=wanted, phases=", ".join(missing))
     settings.write(clean, user)
     return get_settings(user)
 
@@ -647,22 +691,29 @@ class ProfileBody(BaseModel):
     enabled: bool = True
     new_name: str | None = Field(default=None, max_length=60)  # same as a profile name (app/profiles.py NAME_RE)
     create: bool = False  # the "Add profile" dialog: refuse an existing name instead of editing that profile
+    phase_models: dict[str, str | None] | None = None  # all six, or omitted to keep them
 
 
 @protected.put("/settings/profiles/{name}", dependencies=[Depends(same_origin)], status_code=201)
 def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user)):
-    """Add a profile (if `name` is new) or edit its enabled flag/name (docs/TODO.md
-    'Provider/Profile/Mock design'). Its per-phase model picks are set separately, below - a new
-    profile starts with none, same as a freshly hand-written one would."""
+    """Add a profile (if `name` is new) or edit its name, enabled flag and per-phase models. Saved
+    only with a model for every phase."""
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     if body.create and any(p["name"] == name for p in profiles.admin_view()["profiles"]):
         raise api_error(409, "profile_exists", name=name)
+    _refuse_locked(profile=name)
     try:
         if body.new_name and body.new_name != name:
+            picks = body.phase_models
+            if picks is None:
+                picks = next((p["phase_models"] for p in profiles.admin_view()["profiles"] if p["name"] == name), {})
+            missing = profiles.missing_phases(picks)
+            if missing:  # checked before renaming: nothing is saved half-way
+                raise ProfileError("profile_incomplete", name=name, phases=", ".join(missing))
             profiles.rename_profile(name, body.new_name, user)
             name = body.new_name
-        profiles.write_profile(name, enabled=body.enabled)
+        profiles.write_profile(name, enabled=body.enabled, phase_models=body.phase_models)
     except ProfileError as e:
         raise api_error(400, e.code, **e.params)
     return get_settings(user)
@@ -679,6 +730,7 @@ def put_phase_model(name: str, phase: str, body: PhaseModelBody, user: str = Dep
     under profile `name` - the "Assigned model per phase" grid (docs/TODO.md)."""
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    _refuse_locked(profile=name)
     try:
         profiles.set_phase_model(name, phase, body.model)
     except ProfileError as e:
@@ -690,6 +742,7 @@ def put_phase_model(name: str, phase: str, body: PhaseModelBody, user: str = Dep
 def delete_profile(name: str, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    _refuse_locked(profile=name)
     try:
         profiles.delete_profile(name)
     except ProfileError as e:
@@ -716,19 +769,73 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
         raise api_error(403, "settings_forbidden")
     if body.api_key is not None and _CTRL.search(body.api_key):
         raise api_error(400, "api_key_invalid")
-    try:
-        providers.write_provider(provider_id, kind=body.kind, label=body.label, base_url=body.base_url,
-                                 has_api_key=bool(body.api_key), color=body.color)
-    except ProviderError as e:
-        raise api_error(400, e.code, **e.params)
+    if body.api_key:
+        _refuse_if_busy()  # before saving anything: a key that cannot be stored now must not be half-saved
+    _refuse_locked(provider=provider_id)
+
+    def save(has_api_key: bool) -> None:
+        try:
+            providers.write_provider(provider_id, kind=body.kind, label=body.label, base_url=body.base_url,
+                                     has_api_key=has_api_key, color=body.color)
+        except ProviderError as e:
+            raise api_error(400, e.code, **e.params)
+
+    save(False)
     if body.api_key:
         env_name = apikeys.provider_key_name(provider_id)
         secret = oneshot.put(SECRETS_DIR, body.api_key.encode("utf-8"))
         try:
-            jobs.enqueue_maintenance("set_api_key", user, secret=secret, params={"name": env_name})
+            job_id = jobs.enqueue_maintenance("set_api_key", user, secret=secret, params={"name": env_name})
         except (DuplicateJob, InvalidJob) as e:
             oneshot.discard(SECRETS_DIR, secret)
             raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+        save(True)  # only now that the key is on its way to the worker
+        _wait_for_job(job_id)
+    return get_settings(user)
+
+
+def _refuse_if_busy() -> None:
+    active = jobs.active_job()
+    if active:
+        raise api_error(409, "jobs_active", id=active["id"], action=active["action"])
+
+
+def _wait_for_job(job_id: int) -> None:
+    """Only the worker writes keys, and the page shows what the request answers: give it the moment it
+    needs. If it takes longer (or is down) the answer shows the state as it still is."""
+    end = time.monotonic() + KEY_WAIT
+    while time.monotonic() < end and jobs.get(job_id)["status"] not in FINAL:
+        time.sleep(0.1)
+
+
+def _shares_key_name(provider_id: str) -> bool:
+    """Providers created before 1.2.4 may share a key name: then the key is not this one's to delete."""
+    name = apikeys.provider_key_name(provider_id)
+    return any(apikeys.provider_key_name(p["id"]) == name
+               for p in providers.admin_view()["providers"] if p["id"] != provider_id)
+
+
+@protected.delete("/settings/providers/{provider_id}/api-key", dependencies=[Depends(same_origin)])
+def delete_provider_key(provider_id: str, user: str = Depends(require_user)):
+    """Remove a provider's stored key, keeping the provider."""
+    if not _can_edit(user):
+        raise api_error(403, "settings_forbidden")
+    if not any(p["id"] == provider_id and p["kind"] != "mock" for p in providers.admin_view()["providers"]):
+        raise api_error(400, "provider_not_found", name=provider_id)
+    _refuse_if_busy()
+    job_id = None
+    if not _shares_key_name(provider_id):
+        try:
+            job_id = jobs.enqueue_maintenance("delete_api_key", user,
+                                              params={"name": apikeys.provider_key_name(provider_id)})
+        except (DuplicateJob, InvalidJob) as e:
+            raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    try:
+        providers.forget_api_key(provider_id)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
+    if job_id is not None:
+        _wait_for_job(job_id)
     return get_settings(user)
 
 
@@ -743,14 +850,14 @@ def _forget_in_profiles(provider_id: str, model: str | None = None) -> None:
 def delete_provider(provider_id: str, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    _refuse_locked(provider=provider_id)
     try:
         providers.delete_provider(provider_id)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
     _forget_in_profiles(provider_id)
     key_name = apikeys.provider_key_name(provider_id)
-    shared = any(apikeys.provider_key_name(p["id"]) == key_name for p in providers.admin_view()["providers"])
-    if not shared and _api_key_status([key_name]):  # its stored key goes with it
+    if not _shares_key_name(provider_id):  # its stored key goes with it
         try:
             jobs.enqueue_maintenance("delete_api_key", user, params={"name": key_name})
         except (DuplicateJob, InvalidJob):
@@ -774,6 +881,7 @@ def put_provider_model(provider_id: str, body: ProviderModelBody, user: str = De
     via each provider's own `GET /v1/models`-style endpoint is a later step, docs/TODO.md)."""
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    _refuse_locked(model=f"{provider_id}/{body.name}")
     try:
         providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled,
                             context=body.context)
@@ -790,6 +898,7 @@ class ProviderModelNameBody(BaseModel):
 def delete_provider_model(provider_id: str, body: ProviderModelNameBody, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
+    _refuse_locked(model=f"{provider_id}/{body.name}")
     try:
         removed = providers.remove_model(provider_id, body.name)
     except ProviderError as e:
@@ -916,6 +1025,15 @@ def list_jobs(action: str | None = Query(None, max_length=20), finding: str | No
             "profiles": prof["profiles"], "default_profile": prof["default"], "models": providers.enabled_models()}
 
 
+@protected.get("/audit/models")
+def get_audit_models():
+    try:
+        prof = profiles.public()
+    except ProfileError as e:
+        raise api_error(500, e.code, **e.params)
+    return models_used(jobs.list_jobs(None), prof, providers.combo_name)
+
+
 @protected.get("/audit")
 def get_audit():
     try:
@@ -923,7 +1041,8 @@ def get_audit():
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     return build_audit(root=CODECOME_ROOT, jobs=jobs.list_jobs(None), itemdb=db, gates=gates, marks=jobs.marks(),
-                       worker=jobs.worker_state(), profiles={**prof, "models": providers.enabled_models()})
+                       worker=jobs.worker_state(), profiles={**prof, "models": providers.enabled_models(),
+                                                       "provider_ids": providers.opencode_names()})
 
 
 @protected.get("/phases/{key}")

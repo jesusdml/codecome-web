@@ -9,6 +9,7 @@ from app import main
 from app.auth import Auth, hash_password
 from app.itemdb import ItemDB
 from app.jobs import JobDB
+from tests.conftest import complete_profiles
 from tests.test_api import FIX, PW
 
 CHALLENGE = {"challenge": "thursday"}  # Emergency Stop: fixed by the autouse fixture below
@@ -26,6 +27,7 @@ def c(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(main, "profiles", complete_profiles(tmp_path))
     (tmp_path / "logs").mkdir()
     cl = TestClient(main.app)
     assert cl.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
@@ -135,6 +137,7 @@ def test_cancel_is_launcher_or_admin_only(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "auth", Auth({"ana": hash_password(PW), "bob": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(main, "profiles", complete_profiles(tmp_path))
     monkeypatch.setattr(main, "ADMINS", {"ana"})
     (tmp_path / "logs").mkdir()
     cl = TestClient(main.app)
@@ -153,6 +156,7 @@ def test_launcher_can_cancel_their_own_job_without_being_admin(monkeypatch, tmp_
     monkeypatch.setattr(main, "auth", Auth({"bob": hash_password(PW)}, b"k" * 32))
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(main, "profiles", complete_profiles(tmp_path))
     monkeypatch.setattr(main, "ADMINS", {"someone-else"})
     (tmp_path / "logs").mkdir()
     cl = TestClient(main.app)

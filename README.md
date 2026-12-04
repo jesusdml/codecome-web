@@ -165,6 +165,8 @@ installer printed.
 3. **Models**: type the exact id the endpoint understands, or *Discover models*; enable the ones to use.
 4. **Profiles**: a name and a Provider/model per phase — your strongest model for validation and
    exploit, a faster one for the first phases. *Make active* the one the next launches use.
+   Every phase needs one: a profile is only saved with all six, and if a model disappears or a phase
+   fails you are asked which to use. A new installation only brings the Mock demo profile.
 5. **Launch** from the Journey. The Mock profile runs the whole flow on the sample project for free.
 
 **More web users:**

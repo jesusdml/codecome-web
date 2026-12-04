@@ -55,7 +55,7 @@ def _card(raw: dict, aid: str) -> dict:
         "tokens": _num(raw.get("tokens")),
         "phases": {k: v for k, v in phases.items() if k in ("1", "2", "3", "6") and v in PHASE_STATUSES},
         "models": [m for m in (raw.get("models") if isinstance(raw.get("models"), list) else [])
-                   if isinstance(m, str) and re.fullmatch(r"[\w.:/@+-]{1,60}", m)][:6],
+                   if isinstance(m, str) and re.fullmatch(r"[\w.:/@+ -]{1,100}", m)][:6],
         "findings": {k: v for k, v in findings.items() if k in STATUSES and _num(v) is not None},
     }
 

@@ -6,7 +6,7 @@ import { api, post } from "/static/js/api.js";
 import { t, has } from "/static/js/i18n.js";
 import { usePoll } from "/static/js/poll.js";
 import { secs, chip, phaseName, profileName, launchError } from "/static/js/format.js";
-import { setProfiles, selectedProfile, ModelPick, pickedModel, modelLabel, isLocal } from "/static/js/profiles.js";
+import { setProfiles, selectedProfile, ModelPick, pickedModel, modelLabel, comboName, isLocal, needsModel, phasesWithoutModel, ProfileNotice } from "/static/js/profiles.js";
 import { Log } from "/static/js/views/Jobs.js";
 import { reasonText as liveText, LSTATE } from "/static/js/format.js";
 import { Dashboard } from "/static/js/components/Charts.js";
@@ -15,6 +15,7 @@ import { EmergencyStop } from "/static/js/components/EmergencyStop.js";
 import { PhaseEndNotice } from "/static/js/components/PhaseEndNotice.js";
 import { AuditDialog, loadSample } from "/static/js/components/AuditActions.js";
 import { Term } from "/static/js/components/PageHero.js";
+import { ModelAsk } from "/static/js/components/ModelAsk.js";
 
 // Naming the next phase in the phase-end notice's text only exists for the straight 1->2->3
 // chain: phase 3's next step is the 4·5 matrix (finding-scoped, no single phase to name) and
@@ -60,8 +61,13 @@ function Blocked({ reasons }) {
   </div>`;
 }
 
-async function launch(action, finding, key, repeat, setMsg) {
+async function launch(action, finding, key, repeat, setMsg, failed, ask) {
   const model = pickedModel(key);
+  if (failed || needsModel(key)) {
+    ask({ action, finding, phase: key, title: finding ? `${title(key)} · ${finding}` : title(key),
+          profile: selectedProfile(), current: model, failed });
+    return;
+  }
   let q = t("jobs.confirm_launch", { phase: finding ? `${title(key)} · ${finding}` : title(key), profile: profileName(selectedProfile()) });
   if (model) q += "\n" + t("model.label") + ": " + modelLabel(model);
   if (model && isLocal(model)) q += "\n\n⚠ " + t("settings.local_warn");
@@ -76,7 +82,9 @@ function LastRun({ p }) {
   if (!l) return html`<span class="mut">${t("card.never")}</span>`;
   const tk = l.tokens || {};
   const tokens = tk.input != null ? ` · ${num((tk.input || 0) + (tk.output || 0))} tokens` : "";
-  return html`<span><a href=${"#/job/" + l.job}>#${l.job}</a> · ${profileName(l.profile)}${l.elapsed != null ? " · " + secs(l.elapsed) : ""}${tokens}</span>
+  const model = l.model || l.picked;  // what that run really used, whatever the profile says today
+  return html`<span><a href=${"#/job/" + l.job}>#${l.job}</a> · ${profileName(l.profile)}${model
+    && html` · <span class="mono" title=${model}>${comboName(model)}</span>`}${l.elapsed != null ? " · " + secs(l.elapsed) : ""}${tokens}</span>
     ${p.reference && html`<div class="small mut">${t("card.reference", { time: secs(p.reference.median_elapsed), profile: profileName(p.reference.profile) })}</div>`}`;
 }
 
@@ -103,13 +111,13 @@ function Field({ k, children }) {
 }
 
 function Actions({ p, primary }) {
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState(""), [ask, setAsk] = useState(null);
   const L = p.launch;
   const done = p.status === "done";
   const label = p.status === "failed" ? t("card.retry") : done ? t("card.repeat") : t("card.launch");
   return html`<div class="actions">
     ${L.allowed
-      ? html`<button class=${"btn" + (primary ? " primary" : "")} onClick=${() => launch("phase-" + p.key, null, p.key, done, setMsg)}><${Icon} name="play" /> ${label}</button>`
+      ? html`<button class=${"btn" + (primary ? " primary" : "")} onClick=${() => launch("phase-" + p.key, null, p.key, done, setMsg, p.status === "failed", setAsk)}><${Icon} name="play" /> ${label}</button>`
       : html`<${Blocked} reasons=${L.reasons} />`}
     ${(L.allowed || (p.last_run && p.last_run.status === "running")) && html` <${EmergencyStop}
       job=${p.last_run && p.last_run.status === "running" ? p.last_run.job : null} />`}
@@ -117,6 +125,7 @@ function Actions({ p, primary }) {
     ${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued") &&
       html` <a class="small" href=${"#/job/" + p.last_run.job}>${t("card.view_job")} ›</a>`}
     ${msg && html`<div class="c-bad small">${msg}</div>`}
+    ${ask && html`<${ModelAsk} ask=${ask} onClose=${() => setAsk(null)} />`}
   </div>`;
 }
 
@@ -133,7 +142,8 @@ function Card({ p, primary }) {
     <${JourneyDot} status=${p.status} isPrimary=${primary} />
     <header><span class="num">${t("learn.phase")} ${p.key.padStart(2, "0")}</span><h3>${title(p.key)}</h3><span class="grow"></span>
       <${ModelPick} phase=${p.key} used=${p.last_run && p.last_run.model}
-        locked=${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued")} />
+        locked=${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued")}
+        when=${p.status === "done" ? "repeat" : "launch"} />
       ${statusChip(p.status)}</header>
     <${PhaseEndNotice} p=${p} title=${title(p.key)} isLast=${p.key === "6"}
       nextTitle=${NEXT_SIMPLE[p.key] && title(NEXT_SIMPLE[p.key])} />
@@ -150,7 +160,7 @@ function Card({ p, primary }) {
 }
 
 function Cell({ row, k }) {
-  const [msg, setMsg] = useState(""), [asking, setAsking] = useState(false);
+  const [msg, setMsg] = useState(""), [asking, setAsking] = useState(false), [ask, setAsk] = useState(null);
   const c = row["p" + k];
   if (c.status === "done")  // opens the job that produced it, to review before the next phase
     return c.job ? html`<a class="plain" href=${"#/job/" + c.job} title=${"#" + c.job}>${statusChip("done")}</a>` : html`${statusChip("done")}`;
@@ -173,7 +183,8 @@ function Cell({ row, k }) {
   const assume = canAssume && html` <button class="btn small ghost" onClick=${() => setAsking(true)}>${t("matrix.assume")}</button>
     ${asking && html`<${AssumeDialog} id=${row.id} phase=${k} phaseName=${title(k)} onClose=${() => setAsking(false)} />`}`;
   if (c.launch.allowed)
-    return html`<button class="btn small" onClick=${() => launch("phase-" + k, row.id, k, false, setMsg)}><${Icon} name="play" /> ${t("card.launch")}</button>${assume}
+    return html`<button class="btn small" onClick=${() => launch("phase-" + k, row.id, k, false, setMsg, c.status === "failed", setAsk)}><${Icon} name="play" /> ${t("card.launch")}</button>${assume}
+      ${ask && html`<${ModelAsk} ask=${ask} onClose=${() => setAsk(null)} />`}
       ${msg && html`<div class="c-bad small">${msg}</div>`}`;
   // A blocked cell only says why when it is not simply "not this finding's turn".
   const r = c.launch.reasons[0];
@@ -290,7 +301,8 @@ export function Journey() {
   const { data: st, reload: reloadSt } = usePoll(() => api("/api/settings"), 5000);  // is there an audit at all?
   const { data: d, error, reload } = usePoll(async () => {
     const r = await api("/api/audit");
-    setProfiles({ default_profile: r.profiles.default, profiles: r.profiles.list, models: r.profiles.models });
+    setProfiles({ default_profile: r.profiles.default, profiles: r.profiles.list, models: r.profiles.models,
+      provider_ids: r.profiles.provider_ids });
     return r;
   }, 2000);
   const [upload, setUpload] = useState(false);
@@ -300,6 +312,7 @@ export function Journey() {
   const primaryKey = d.next.code === "launch_phase" ? d.next.params.phase : null;
   return html`<div class="journey">
     ${upload && st && html`<${AuditDialog} kind="upload" d=${st} onClose=${done => { setUpload(false); if (done) { reloadSt(); reload(); } }} />`}
+    <${ProfileNotice} name=${d.profiles.default} phases=${phasesWithoutModel()} link=${true} />
     ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} onUpload=${() => setUpload(true)} />` : html`<${Hero} d=${d} />`}
     <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
     ${!(st && st.src_empty) && html`<${Dashboard} matrix=${d.matrix} />`}

@@ -1,9 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
+import json
+import os
+
 import pytest
+
+os.environ.setdefault("CODECOME_KEY_WAIT", "0")  # unit tests run no worker: nothing to wait for
 
 from app import main
 from app.gates import GateResult
+
+
+ALL_MOCK = {k: "mock/mockmodel" for k in "123456"}  # a profile is only usable with a model per phase
+
+
+def complete_profiles(tmp_path):
+    """A one-profile installation with every phase assigned, for tests about something else."""
+    from app.profiles import Profiles
+    from app.providers import Providers
+    path = tmp_path / "complete-profiles.json"
+    path.write_text(json.dumps({"default": "default", "profiles": {"default": {"phase_models": ALL_MOCK}}}))
+    return Profiles(path, providers=Providers(tmp_path / "complete-providers.json"))
 
 
 class PassingGates:

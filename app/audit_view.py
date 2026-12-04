@@ -128,7 +128,8 @@ def build_audit(*, root: Path, jobs: list[dict], itemdb: ItemDB, gates: GateRunn
         "next": _next(out_phases, state, active),
         "open_questions": 0,
         "phases": out_phases, "matrix": matrix,
-        "profiles": {"default": profiles["default"], "list": profiles["profiles"], "models": profiles.get("models", [])},
+        "profiles": {"default": profiles["default"], "list": profiles["profiles"], "models": profiles.get("models", []),
+                     "provider_ids": profiles.get("provider_ids", {})},
     }
 
 
@@ -163,6 +164,28 @@ def _next(ph: list[dict], state: dict, active: dict | None) -> dict:
             return {"code": "launch_phase", "params": {"phase": "6"}}
         return {"code": "blocked", "params": {"phase": "6", "reason": _blockers(by["6"])[0]}}
     return {"code": "all_done", "params": {}}
+
+
+def models_used(jobs: list[dict], profiles: dict, combo_name) -> dict:
+    """Which profile this audit was run with and which model each phase really used, against what
+    the installation has today: what a rescued audit may need to be resumed with the same models.
+    `combo_name(provider, model)` turns opencode's ids into the ones Settings shows."""
+    runs = sorted((j for j in jobs if j["action"].removeprefix("phase-") in PHASE_KEYS), key=lambda j: -j["id"])
+    runs.sort(key=lambda j: j["status"] != "done")  # a finished run says more than a later failed one
+    used: dict[str, str] = {}
+    for j in runs:
+        raw = ((j.get("live") or {}).get("agent") or {}).get("model")
+        if raw:
+            provider, sep, model = raw.partition("/")
+            raw = combo_name(provider, model) if sep else raw
+        raw = raw or j.get("model")
+        if raw:
+            used.setdefault(j["action"].removeprefix("phase-"), raw)
+    name = next((j["profile"] for j in sorted(runs, key=lambda j: -j["id"]) if j.get("profile")), None)
+    found = next((p for p in profiles["profiles"] if p["name"] == name), None)
+    same = bool(found) and all(found["phase_models"].get(k) == v for k, v in used.items())
+    return {"profile": name, "used": used, "exists": bool(found), "same": same, "active": profiles["default"],
+            "ask": bool(name) and not (same and profiles["default"] == name)}
 
 
 def build_phase(key: str, *, root: Path, jobs: list[dict]) -> dict | None:

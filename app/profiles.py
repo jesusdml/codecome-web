@@ -144,40 +144,54 @@ class Profiles:
         pub = self.public()
         return {"profiles": pub["profiles"], "default_profile": pub["default"]}
 
-    def write_profile(self, name: str, *, enabled: bool = True) -> None:
-        """Add a profile (if `name` is new) or edit its enabled flag (docs/TODO.md
-        'Provider/Profile/Mock design'). Its per-phase model picks are set separately
-        (set_phase_model) - a brand-new profile starts with none."""
+    def _available(self, combo: str) -> bool:
+        """That model exists, is switched on and its provider can be launched."""
+        if self.providers is None:
+            return True
+        pid, _, mname = combo.partition("/")
+        return any(m["provider_id"] == pid and m["model"] == mname and m.get("launchable", True)
+                   for m in self.providers.enabled_models())
+
+    def missing_phases(self, phase_models: dict) -> list[str]:
+        """Phases with no model, or with one that is not available any more."""
+        return [k for k in PHASE_KEYS if not phase_models.get(k) or not self._available(phase_models[k])]
+
+    def write_profile(self, name: str, *, enabled: bool = True, phase_models: dict | None = None) -> None:
+        """Add or edit a profile. It is only saved whole: every phase with a model that is available
+        (user, 2026-12-04). `phase_models` omitted keeps the ones it has."""
         if not NAME_RE.fullmatch(name) or name.endswith((" ", ".")):
             # A dedicated code, not the generic "profiles_invalid" (file corruption) - this is
             # user input, and deserves a message that actually says what's wrong with it.
             raise ProfileError("profile_name_invalid", name=name)
         d = self.base()
         existing = d["profiles"].get(name, {"env": {}, "phase_env": {}, "phase_models": {}})
-        d["profiles"][name] = {**existing, "enabled": enabled}
+        picks = dict(existing.get("phase_models", {})) if phase_models is None else dict(phase_models)
+        if any(k not in PHASE_KEYS for k in picks):
+            raise ProfileError("profiles_invalid", reason="phase_models", name=name)
+        picks = {k: LEGACY_COMBOS.get(v, v) for k, v in picks.items() if v}
+        missing = self.missing_phases(picks)
+        if missing:
+            raise ProfileError("profile_incomplete", name=name, phases=", ".join(missing))
+        d["profiles"][name] = {**existing, "enabled": enabled, "phase_models": picks}
         self._write(_validate(d))
 
-    def set_phase_model(self, name: str, phase: str, combo: str | None) -> None:
-        """Assign (or clear, `combo=None`) the "<provider_id>/<model>" a phase launches with under
-        this profile. Checked against the live Provider catalog when one is wired in - never lets
+    def set_phase_model(self, name: str, phase: str, combo: str) -> None:
+        """Assign the "<provider_id>/<model>" a phase launches with under this profile (never
+        cleared by hand: a phase always has one, unless its model is removed). Checked against the live Provider catalog when one is wired in - never lets
         a profile point at a disabled or nonexistent model."""
         if phase not in PHASE_KEYS:
             raise ProfileError("profiles_invalid", reason="phase", name=name)
         d = self.base()
         if name not in d["profiles"]:
             raise ProfileError("profile_not_found")
-        if combo is not None:
-            if not COMBO_RE.fullmatch(combo):
-                raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=phase)
-            if self.providers is not None:
-                pid, _, mname = combo.partition("/")
-                if not any(m["provider_id"] == pid and m["model"] == mname for m in self.providers.enabled_models()):
-                    raise ProfileError("model_not_found")
-        pm = dict(d["profiles"][name].get("phase_models", {}))
         if combo is None:
-            pm.pop(phase, None)
-        else:
-            pm[phase] = combo
+            raise ProfileError("phase_model_required", name=name, phases=phase)
+        if not COMBO_RE.fullmatch(combo):
+            raise ProfileError("profiles_invalid", reason="phase_model", name=name, key=phase)
+        if not self._available(combo):
+            raise ProfileError("model_not_found")
+        pm = dict(d["profiles"][name].get("phase_models", {}))
+        pm[phase] = combo
         d["profiles"][name] = {**d["profiles"][name], "phase_models": pm}
         self._write(_validate(d))
 
@@ -262,6 +276,34 @@ class Profiles:
             raise ProfileError("model_not_found")
         return model
 
+    def adopt_env_models(self) -> list[str]:
+        """Up to 1.2.3 a profile could carry its model in CODECOME_MODEL, which Settings never showed.
+        Move each one that names a model Settings knows into the phases, where it can be seen and
+        changed; the rest stay unused and the phase asks for a model. Returns "profile: phase" moved."""
+        if self.providers is None:
+            return []
+        d = self.base()
+        known = {f"{m['opencode']}/{m['model']}": f"{m['provider_id']}/{m['model']}"
+                 for m in self.providers.opencode_models()}
+        moved = []
+        for name, p in d["profiles"].items():
+            used = set()
+            for phase in PHASE_KEYS:
+                raw = p["phase_env"].get(phase, {}).get("CODECOME_MODEL") or p["env"].get("CODECOME_MODEL")
+                combo = known.get(raw)
+                if combo and not p["phase_models"].get(phase):
+                    p["phase_models"][phase] = combo
+                    moved.append(f"{name}: {phase}")
+                    used.add(raw)
+            if used:
+                for env in (p["env"], *p["phase_env"].values()):
+                    if env.get("CODECOME_MODEL") in used:
+                        del env["CODECOME_MODEL"]
+                p["phase_env"] = {k: v for k, v in p["phase_env"].items() if v}
+        if moved:
+            self._write(_validate(d))
+        return moved
+
     def env(self, name: str | None, action: str | None = None, model: str | None = None) -> dict[str, str]:
         d = self._read()
         p = d["profiles"][self.resolve(name)]
@@ -269,7 +311,10 @@ class Profiles:
         phase = (action or "").removeprefix("phase-")
         if phase:
             out.update(p["phase_env"].get(phase, {}))
+        out.pop("CODECOME_MODEL", None)  # a model only ever comes from the phase's own assignment
         combo = model if model is not None else p["phase_models"].get(phase)
+        if phase and combo is None:  # never let CodeCome pick one: it takes the last session's
+            raise ProfileError("phase_without_model", name=name or d["default"], phases=phase)
         if combo is not None:  # the job's own pick wins over the profile's per-phase default
             combo = LEGACY_COMBOS.get(combo, combo)
             self.check_model(combo, action or "")
