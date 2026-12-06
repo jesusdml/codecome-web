@@ -124,7 +124,7 @@ It goes step by step and asks before anything that downloads or changes the syst
 
 Then it does everything else: users and group, ACLs where needed, the virtualenv, systemd units
 (web, worker and the loopback-only mock model), a local certificate authority, and a health check of every
-piece (which also does opencode's slow first-time setup, so the first audit does not time out on it).
+piece (opencode's first-time setup takes a few minutes and runs in the background: the installer does not wait for it, and a phase launched meanwhile does).
 It prints the URLs and the CA's fingerprints at the end.
 
 - **Check it at any time:** `sudo /opt/codecome-web/deploy/check.sh`.
@@ -134,7 +134,7 @@ It prints the URLs and the CA's fingerprints at the end.
 - **Non-interactive:** `sudo ./install.sh --yes --admin NAME --admin-password-file FILE [options]`.
   Downloads and third-party installers are never implied by `--yes` alone: add `--install-codecome`,
   `--install-opencode` and/or `--install-codeql`. See `./install.sh --help` for every option.
-- **Uninstall:** `sudo /opt/codecome-web/uninstall.sh` keeps data, archives, the CA and the users;
+- **Uninstall:** `sudo /opt/codecome-web/uninstall.sh` keeps the configuration, data, archives, the CA and the users;
   add `--purge` to remove everything it created. It never removes system packages or touches CodeCome
   (except the ACLs the installer added).
 

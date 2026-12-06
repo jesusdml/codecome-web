@@ -7,12 +7,14 @@ Seen for real (2026-12-04, clean Debian): on its first start in CodeCome's folde
 well over a minute fetching CodeCome's plugins before it can create a session; CodeCome gives up
 after about 50 s, kills it and retries, so the download never finishes. Run here once, with no such
 limit, as the worker and with its environment. No model is called and the session is deleted.
+Only one runs at a time (a lock in HOME); the worker waits for it too (app/warmup_lock.py).
 
 Usage:  opencode_warmup.py CODECOME_DIR [--timeout SECONDS]
 Prints "@ stage" lines while it works, then the result. Exit: 0 ready, 2 ready but still too slow for CodeCome, 1 it does not work.
 """
 import argparse
 import base64
+import fcntl
 import json
 import os
 import secrets
@@ -109,6 +111,12 @@ def main() -> int:
     a = ap.parse_args()
     os.umask(0o002)  # like the worker unit: what lands in CodeCome's folder stays group-writable
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that opencode is stopped too
+    lock = open(os.path.join(os.path.expanduser("~"), ".opencode-warmup.lock"), "a")  # held until we exit
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("@ waiting for the setup already running", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
     try:
         print("@ first start", flush=True)
         first = one_session(a.root, a.timeout)

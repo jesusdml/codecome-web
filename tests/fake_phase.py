@@ -54,6 +54,22 @@ elif mode in ("steps", "steps_hang"):
 elif mode == "fail":
     print("boom", flush=True)
     sys.exit(3)
+elif mode in ("blocked", "filtered_then_ok"):
+    def end(pid_, reason):
+        return {"type": "message.part.updated", "properties": {"part": {
+            "id": pid_, "type": "step-finish", "messageID": "msg_1", "sessionID": "ses_1", "reason": reason}}}
+    events = [{"type": "message.updated", "properties": {"info": {
+                  "id": "msg_1", "providerID": "anthropic", "modelID": "claude-x"}}},
+              end("prt_1", "content-filter"),
+              {"type": "session.error", "properties": {"sessionID": "ses_1", "error": {
+                  "name": "ContentFilterError", "data": {"message": "blocked"}}}}]
+    if mode == "filtered_then_ok":
+        events.append(end("prt_2", "stop"))
+    transcript(events)
+    sys.exit(2)
+elif mode == "blocked_log":
+    print("  reason: CodeCome observed finish reason 'content-filter', which means the model stopped", flush=True)
+    sys.exit(2)
 elif mode == "retry":
     transcript([{"type": "session.status", "properties": {"status": {"type": "retry", "attempt": 2, "message": "429"}}}])
     time.sleep(2)

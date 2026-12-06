@@ -211,3 +211,34 @@ def test_what_a_running_phase_uses_cannot_be_changed(bench):
     bench.idle()
     assert bench.ok("GET", "/settings/model-lock")["job"] is None
     bench.ok("PUT", "/settings", active_profile="spare")
+
+
+def test_a_removed_providers_key_never_reaches_the_next_one_with_that_name(bench):
+    local(bench, "Busy", url=bench.fake_url + "/busy")
+    local(bench, "Gone", key="old-key-GGGG", url=bench.fake_url + "/gone")
+    bench.idle()
+    bench.fake.delay = 20
+    job_id = bench.ok("POST", "/jobs", action="phase-1", model="Busy/small:32k")["id"]
+    r = bench.call("DELETE", "/settings/providers/Gone")  # its key cannot be removed now: nothing is
+    bench.fake.delay = 0
+    bench._stop_job(job_id)
+    assert r.status_code == 409 and provider(bench, "Gone")["api_key"]["set"] is True
+    bench.idle()
+    bench.ok("DELETE", "/settings/providers/Gone")
+    bench.idle()
+    bench.ok("PUT", "/settings/providers/Gone", kind="local", label="Gone", create=True,
+             base_url=bench.fake_url + "/elsewhere")
+    bench.ok("PUT", "/settings/providers/Gone/models", name="small:32k")
+    job, seen = bench.launch(model="Gone/small:32k")
+    assert seen and "old-key-GGGG" not in {s["key"] for s in seen}, bench.log_of(job)[-1500:]
+    assert provider(bench, "Gone")["api_key"]["set"] is False
+
+
+def test_a_content_filter_block_is_reported_as_such(bench):
+    combo = local(bench)
+    bench.idle()
+    bench.fake.finish = "content_filter"
+    job_id = bench.ok("POST", "/jobs", action="phase-1", model=combo)["id"]
+    bench.wait(lambda: bench.job(job_id)["status"] not in ("queued", "running"), 120, "the phase did not end")
+    job = bench.job(job_id)
+    assert job["error"] == {"code": "model_blocked", "params": {"model": combo}}, bench.log_of(job)

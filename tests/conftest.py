@@ -31,6 +31,12 @@ class PassingGates:
 
 
 @pytest.fixture(autouse=True)
+def _own_opencode_data(monkeypatch, tmp_path):
+    """Archive and reset delete opencode's history of the checkout: never from the real account."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+
+
+@pytest.fixture(autouse=True)
 def _passing_gates(monkeypatch):
     monkeypatch.setattr(main, "gates", PassingGates())
 

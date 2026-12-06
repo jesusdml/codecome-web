@@ -157,10 +157,10 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
     if store is not None and db is not None:
         from .archive import make_archive_handler, make_rescue_handler
         handlers["archive"] = make_archive_handler(root, data, store, db, usage, ledger)
-        handlers["rescue"] = make_rescue_handler(root, store, db, ledger)
+        handlers["rescue"] = make_rescue_handler(root, store, db, ledger, data)
     if db is not None:
         from .archive import make_reset_handler
-        handlers["reset"] = make_reset_handler(root, db)
+        handlers["reset"] = make_reset_handler(root, db, data)
     if store is not None:
         from .archive import make_delete_handler
         handlers["delete_archive"] = make_delete_handler(store)

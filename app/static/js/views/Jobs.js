@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 @jesusdml
+import { EmergencyStop } from "/static/js/components/EmergencyStop.js";
 import { modelIdLabel } from "/static/js/profiles.js";
 import { html, useState, useEffect, useRef } from "/static/js/lib.js";
 import { api } from "/static/js/api.js";
@@ -102,6 +103,7 @@ export function Job({ id }) {
         ...(j.exit_code != null ? [["exit:", "tc-dim", String(j.exit_code)]] : [])] : [] }} />
     ${error && !d && html`<p class="c-bad">${error.message}</p>`}
     ${d && html`<${Pulse} j=${d.job} worker=${d.worker} />`}
+    ${j && j.status === "queued" && !j.action.startsWith("phase-") && html`<${EmergencyStop} job=${j.id} />`}
     <h2>${t("job.output")}</h2>
     <${Log} id=${id} />`;
 }

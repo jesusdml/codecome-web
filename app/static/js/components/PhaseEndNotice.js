@@ -6,6 +6,8 @@ import { t, has, errText } from "/static/js/i18n.js";
 import { secs, usd } from "/static/js/format.js";
 
 const FINAL = ["done", "failed", "cancelled", "interrupted"];
+// Seen for real while auditing: this one finished phases that newer models had refused.
+const LESS_BLOCKING = "claude-opus-4-8";
 const seenKey = job => "notice-seen-" + job;
 const dismissed = job => { try { return localStorage.getItem(seenKey(job)) === "1"; } catch (e) { return false; } };
 const dismiss = job => { try { localStorage.setItem(seenKey(job), "1"); } catch (e) { /* private mode: won't persist */ } };
@@ -44,6 +46,7 @@ export function PhaseEndNotice({ p, title, nextTitle, isLast }) {
         <b>${t("notice.ok_title", { title })}</b>
         <div class="small">${t("notice.ok_stats", { time: secs(detail.elapsed || 0), cost: usd(detail.cost || 0),
           n: produced == null ? "—" : produced })}</div>
+        ${!!detail.unpriced_steps && html`<div class="small">${t("dash.unpriced", { n: detail.unpriced_steps })}</div>`}
         ${isLast ? html`<div class="small">${t("hero.done")}</div>`
           : nextTitle && html`<div class="small">${t("notice.ok_next", { next: nextTitle })}</div>`}
       ` : html`
@@ -51,6 +54,9 @@ export function PhaseEndNotice({ p, title, nextTitle, isLast }) {
         <div class="small">${cancelled ? t("notice.cancelled") : errText(detail.error)}</div>
         ${!cancelled && detail.error && has("error." + detail.error.code + ".hint")
           && html`<div class="small mut">${t("error." + detail.error.code + ".hint")}</div>`}
+        ${!cancelled && detail.error && detail.error.code === "model_blocked"
+          && !String((detail.error.params || {}).model).includes(LESS_BLOCKING)
+          && html`<div class="small mut">${t("notice.blocked_suggest", { model: LESS_BLOCKING })}</div>`}
       `}
     </div>
     <div class="notice-actions">

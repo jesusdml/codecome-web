@@ -57,9 +57,10 @@ function ProviderForm({ editing, onDone, onCancel }) {
     e.preventDefault();
     setErr(""); setBusy(true);
     const body = { kind, label: label || id, base_url: kind === "local" ? (baseUrl || null) : null, color };
+    if (!editing) body.create = true;
     if (apiKey) body.api_key = apiKey;
     try {
-      await api(`/api/settings/providers/${editing ? editing.id : id}`, { method: "PUT",
+      await api(`/api/settings/providers/${encodeURIComponent(editing ? editing.id : id)}`, { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       onDone();
     } catch (x) { setErr(x.message); }
@@ -78,7 +79,7 @@ function ProviderForm({ editing, onDone, onCancel }) {
     <label class="small">${t("providers.color")}</label>
     <${ColorPicker} value=${color} onPick=${setColor} />
     ${kind === "local" && html`<label class="small">${t("providers.base_url")}
-      <input type="text" value=${baseUrl} placeholder="http://localhost:11434" onInput=${e => setBaseUrl(e.target.value)} /></label>`}
+      <input type="text" value=${baseUrl} placeholder="http://localhost:11434/v1" onInput=${e => setBaseUrl(e.target.value)} /></label>`}
     <label class="small">${t("providers.api_key")}
       <input type="password" autocomplete="off" value=${apiKey}
         placeholder=${keyAlreadySet ? t("providers.api_key_set_placeholder", { masked: editing.api_key.masked }) : t("providers.api_key_placeholder")}
@@ -99,7 +100,7 @@ function ModelForm({ providerId, local, onDone }) {
     e.preventDefault();
     setErr(""); setBusy(true);
     try {
-      await api(`/api/settings/providers/${providerId}/models`, { method: "PUT",
+      await api(`/api/settings/providers/${encodeURIComponent(providerId)}/models`, { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, ...(label ? { label } : {}), ...(local && context ? { context: Number(context) } : {}) }) });
       setName(""); setLabel(""); onDone();
     } catch (x) { setErr(x.message); }
@@ -128,25 +129,27 @@ function DiscoverModels({ provider, onDone }) {
   const go = async () => {
     setErr(""); setBusy(true); setFound(null);
     try {
-      const r = await post(`/api/settings/providers/${provider.id}/discover`, {});
+      const r = await post(`/api/settings/providers/${encodeURIComponent(provider.id)}/discover`, {});
       const job = await follow(r.id);
       if (job.status !== "done") { setErr(job.error ? errText(job.error) : t("upload.failed")); setBusy(false); return; }
       const models = job.result.models || [];
       setFound(models);
-      setPicked(new Set(models.map(m => m.id)));
+      setPicked(new Set(models.filter(m => !(provider.models || {})[m.id]).map(m => m.id)));
     } catch (x) { setErr(x.message); }
     setBusy(false);
   };
   const add = async () => {
     setBusy(true);
     setErr("");
-    try {
-      for (const m of found.filter(x => picked.has(x.id))) {
-        await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
+    const refused = [];
+    for (const m of found.filter(x => picked.has(x.id))) {
+      try {
+        await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/models`, { method: "PUT",
           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: m.id, label: (m.label || m.id).slice(0, 60) }) });
-      }
-      setFound(null);
-    } catch (x) { setErr(x.message); }
+      } catch (x) { refused.push(`${m.id}: ${x.message}`); }
+    }
+    if (refused.length) setErr(refused.join(" · "));
+    else setFound(null);
     setBusy(false); onDone();
   };
   const toggle = id => setPicked(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -157,7 +160,7 @@ function DiscoverModels({ provider, onDone }) {
     ${found && html`<div>
       <p class="small mut">${found.length ? t("providers.discover_found", { n: found.length }) : t("providers.discover_none")}</p>
       ${found.map(m => html`<label class="small check">
-        <input type="checkbox" checked=${picked.has(m.id)} onChange=${() => toggle(m.id)} />
+        <input type="checkbox" checked=${picked.has(m.id)} disabled=${!!(provider.models || {})[m.id]} onChange=${() => toggle(m.id)} />
         <b>${m.label}</b> <span class="mono small mut">${m.id}</span></label>`)}
       <div class="modalbtns">
         <button type="button" class="btn" disabled=${busy} onClick=${() => setFound(null)}>${t("assume.cancel")}</button>
@@ -199,7 +202,7 @@ function ProviderModels({ provider, profiles, editable, onDone }) {
     if (used && !confirm(t("providers.model_off_confirm", { name }) + used)) { box.checked = true; return; }
     setErr("");
     try {
-      await api(`/api/settings/providers/${provider.id}/models`, { method: "PUT",
+      await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/models`, { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, label: m.label, enabled }) });
       onDone();
     } catch (x) { box.checked = !enabled; setErr(x.message); }
@@ -208,7 +211,7 @@ function ProviderModels({ provider, profiles, editable, onDone }) {
     if (!confirm(t("providers.model_remove_confirm", { name }) + inUse(name))) return;
     setErr("");
     try {
-      await api(`/api/settings/providers/${provider.id}/models`, { method: "DELETE",
+      await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/models`, { method: "DELETE",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
       onDone();
     } catch (x) { setErr(x.message); }
@@ -235,13 +238,13 @@ function ProvidersCard({ d, onDone }) {
   const toggleOpen = id => setOpen(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const del = async p => {
     if (!confirm(t("providers.delete_confirm", { label: p.label }) + usedBy(d.profiles, v => v.startsWith(p.id + "/")))) return;
-    try { await api(`/api/settings/providers/${p.id}`, { method: "DELETE" }); onDone(); }
+    try { await api(`/api/settings/providers/${encodeURIComponent(p.id)}`, { method: "DELETE" }); onDone(); }
     catch (x) { setErr(x.message); }
   };
   const removeKey = async p => {
     if (!confirm(t("providers.remove_key_confirm", { label: p.label }))) return;
     setErr("");
-    try { await api(`/api/settings/providers/${p.id}/api-key`, { method: "DELETE" }); onDone(); }
+    try { await api(`/api/settings/providers/${encodeURIComponent(p.id)}/api-key`, { method: "DELETE" }); onDone(); }
     catch (x) { setErr(x.message); }
   };
   const close = () => { setAdding(false); setEditing(null); };
@@ -349,7 +352,7 @@ function PhaseSelect({ phase, value, combos, ro, onChange }) {
 }
 
 // Edit popup: name, enabled and the model of each phase, saved together and only when every phase has one.
-function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
+function ProfileEditDialog({ profile, combos, ro, isActive, onClose, onDone }) {
   const [name, setName] = useState(profile.name);
   const [enabled, setEnabled] = useState(profile.enabled);
   const [picks, setPicks] = useState({ ...(profile.phase_models || {}) });
@@ -371,7 +374,7 @@ function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
     const body = { enabled, phase_models: picks };
     if (name !== profile.name) body.new_name = name;
     try {
-      await api(`/api/settings/profiles/${profile.name}`, { method: "PUT",
+      await api(`/api/settings/profiles/${encodeURIComponent(profile.name)}`, { method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       onDone(); onClose();
     } catch (x) { setErr(x.message); setBusy(false); }
@@ -381,8 +384,9 @@ function ProfileEditDialog({ profile, combos, ro, onClose, onDone }) {
       <h3 id="profile-edit-title">${t("profiles.edit")} · ${profileName(profile.name)}</h3>
       <label class="small">${t("profiles.name")}<input type="text" value=${name} required disabled=${ro}
         spellcheck="false" maxlength="60" onInput=${e => setName(e.target.value)} /></label>
-      <label class="small check"><input type="checkbox" disabled=${ro} checked=${enabled} onChange=${e => setEnabled(e.target.checked)} />
+      <label class="small check"><input type="checkbox" disabled=${ro || (isActive && profile.enabled)} checked=${enabled} onChange=${e => setEnabled(e.target.checked)} />
         ${t("settings.enabled")}</label>
+      ${isActive && html`<p class="small mut">${t("profiles.active_stays_on")}</p>`}
       <p class="small mut">${t("settings.defaults")}. ${t("settings.defaults_hint")}</p>
       <div class="phasegrid">
         ${PH.map(k => html`<${PhaseSelect} phase=${k} value=${picks[k] || ""} combos=${combos} ro=${ro || busy}
@@ -435,7 +439,7 @@ function ProfileRow({ profile, combos, isActive, onActivate, onEdit, onDelete })
     ${isActive && html`<span class="tag ok">${t("settings.is_active")}</span>`}
     ${incomplete(profile, combos) && html`<span class="tag local">${t("profiles.incomplete")}</span>`}
     <span class="grow"></span>
-    ${!isActive && !incomplete(profile, combos) && html`<button type="button" class="btn small" onClick=${onActivate}>${t("settings.make_active")}</button>`}
+    ${!isActive && profile.enabled && !incomplete(profile, combos) && html`<button type="button" class="btn small" onClick=${onActivate}>${t("settings.make_active")}</button>`}
     <button type="button" class="btn small" onClick=${onEdit}>${t("profiles.edit")}</button>
     ${!isActive && html`<button type="button" class="btn small danger outline" onClick=${onDelete}>${t("archive.delete")}</button>`}
   </div>`;
@@ -447,7 +451,7 @@ function ProfilesCard({ d, onDone }) {
   const ro = !d.can_edit;
   const del = async name => {
     if (!confirm(t("profiles.delete_confirm", { name }))) return;
-    try { await api(`/api/settings/profiles/${name}`, { method: "DELETE" }); onDone(); }
+    try { await api(`/api/settings/profiles/${encodeURIComponent(name)}`, { method: "DELETE" }); onDone(); }
     catch (x) { setErr(x.message); }
   };
   const editingProfile = editingName && d.profiles.find(p => p.name === editingName);
@@ -466,6 +470,7 @@ function ProfilesCard({ d, onDone }) {
     <button type="button" class="btn" disabled=${ro} onClick=${() => setAdding(true)}>${t("profiles.add")}</button>
     ${adding && html`<${ProfileCreateDialog} combos=${d.enabled_models} onClose=${() => setAdding(false)} onDone=${onDone} />`}
     ${editingProfile && html`<${ProfileEditDialog} profile=${editingProfile} combos=${d.enabled_models} ro=${ro}
+      isActive=${editingProfile.name === d.default_profile}
       onClose=${() => setEditingName(null)} onDone=${onDone} />`}
     ${activatingProfile && html`<${ActivateDialog} profile=${activatingProfile}
       onClose=${() => setActivating(null)} onDone=${onDone} />`}

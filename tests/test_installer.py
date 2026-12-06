@@ -2,9 +2,13 @@
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """Static checks of install.sh / uninstall.sh and the unit templates (the real run needs root and a
 clean Debian/Ubuntu: tools/test-install-container.sh)."""
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = sorted((ROOT / "deploy/templates").glob("*.service.in"))
@@ -176,3 +180,24 @@ def test_python_version_is_checked_before_anything_is_touched():
         prog += f'apt-cache() {{ echo "  Candidate: {candidate}"; }}\n' + fn + "\ncheck_python\n"
         out = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
         assert (out.returncode == 0) is ok, (have, candidate, out.stderr)
+
+
+@pytest.mark.skipif(os.geteuid() == 0 or Path("/etc/systemd/system/codecome-web.service").exists(),
+                    reason="runs uninstall.sh with stand-ins for root: never on a real installation")
+@pytest.mark.parametrize("purge", [False, True])
+def test_uninstall_keeps_the_configuration_unless_purged(tmp_path, purge):
+    stubs, prefix = tmp_path / "bin", tmp_path / "prefix"
+    for d in (stubs, prefix / "app", prefix / "config", tmp_path / "data", tmp_path / "archives", tmp_path / "tls"):
+        d.mkdir(parents=True)
+    for name, body in (("id", "echo 0"), ("systemctl", "true"), ("userdel", "true"), ("groupdel", "true")):
+        (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stubs / name).chmod(0o755)
+    shutil.copy(ROOT / "uninstall.sh", prefix / "uninstall.sh")
+    (prefix / "config" / "providers.json").write_text("{}")
+    (prefix / ".install-manifest").write_text(
+        f"PREFIX={prefix}\nDATA={tmp_path}/data\nARCHIVES={tmp_path}/archives\nTLS_DIR={tmp_path}/tls\n")
+    args = ["bash", str(prefix / "uninstall.sh"), "--yes"] + (["--purge"] if purge else [])
+    r = subprocess.run(args, capture_output=True, text=True, env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (prefix / "app").exists()
+    assert (prefix / "config" / "providers.json").exists() is not purge

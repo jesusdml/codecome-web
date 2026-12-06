@@ -200,6 +200,20 @@ def get_finding(finding_id: str):
         raise api_error(422, e.code)
 
 
+def _assumed_md(finding: str | None = None) -> bytes:
+    """What was accepted without proof, added to a downloaded document: the decision lives in the web,
+    CodeCome's own markdown knows nothing of it."""
+    marks = [(f, ph, m) for (f, ph), m in sorted(jobs.marks().items()) if finding in (None, f)]
+    if not marks:
+        return b""
+    out = ["", "", "## Accepted without proof (added by CodeCome Web)", ""]
+    for f, ph, m in marks:
+        day = time.strftime("%Y-%m-%d", time.localtime(m["at"]))
+        out += [f"- {f}, phase {ph}, accepted by {m['by']} on {day}. Reason:", ""]
+        out += ["  > " + line for line in (m.get("reason") or "").splitlines()] + [""]
+    return "\n".join(out).encode("utf-8")
+
+
 @protected.get("/findings/{finding_id}/finding.md")
 def get_finding_md(finding_id: str):
     try:
@@ -209,7 +223,7 @@ def get_finding_md(finding_id: str):
     except FindingNotFound:
         raise api_error(404, "finding_not_found")
     # Download only (attachment), never rendered by the browser: it is agent-written text.
-    return Response(data, media_type="text/markdown; charset=utf-8", headers={
+    return Response(data + _assumed_md(finding_id), media_type="text/markdown; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{re.sub(r"[^A-Za-z0-9._-]+", "-", name)}"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
@@ -219,6 +233,7 @@ def get_report():
     try:
         r = docs.report()
         r["assumed"] = {f: {"phase": ph, **m} for (f, ph), m in sorted(jobs.marks().items())}
+        r["assumed_list"] = [{"finding": f, "phase": ph, **m} for (f, ph), m in sorted(jobs.marks().items())]
         r["project"] = project_name(CODECOME_ROOT)
         return r
     except DocError as e:
@@ -233,7 +248,7 @@ def get_report_md():
         raise api_error(404 if e.code == "doc_not_found" else 422, e.code)
     # Download only (attachment), never rendered by the browser: it is agent-written text.
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", project_name(CODECOME_ROOT) or "codecome").strip("-") or "codecome"
-    return Response(data, media_type="text/markdown; charset=utf-8", headers={
+    return Response(data + _assumed_md(), media_type="text/markdown; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{name}-report.md"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
@@ -645,6 +660,17 @@ def _model_lock() -> dict | None:
     return {"id": first["id"], "action": first["action"], "profiles": names, "combos": combos}
 
 
+def _refuse_active(name: str) -> None:
+    """Disabling or deleting the active profile would leave another one (often the demo) in its place
+    without anybody choosing it: another one has to be made active first."""
+    try:
+        active = profiles.public()["default"]
+    except ProfileError as e:
+        raise api_error(500, e.code, **e.params)
+    if name == active:
+        raise api_error(409, "profile_active", name=name)
+
+
 def _refuse_locked(*, profile: str | None = None, model: str | None = None, provider: str | None = None,
                    switching: bool = False) -> None:
     try:
@@ -670,15 +696,22 @@ def put_settings(body: dict, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     try:
-        clean = validate_settings(body, profiles=set(profiles.base()["profiles"]), langs=LANGS)
+        names = set(profiles.base()["profiles"])
+        clean = validate_settings(body, profiles=names, langs=LANGS)
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
     except SettingsError as e:
         raise api_error(400, e.code, **e.params)
+    stored = settings.read_raw()
+    for key, valid in (("active_profile", names), ("default_lang", set(LANGS))):
+        if key not in body and stored.get(key) in valid:
+            clean[key] = stored[key]
     wanted = clean["active_profile"]
+    if "active_profile" in body and wanted and not profiles.base()["profiles"][wanted]["enabled"]:
+        raise api_error(400, "profile_disabled", name=wanted)  # it would be ignored now and take over later
     if (wanted or profiles.base()["default"]) != profiles.public()["default"]:
         _refuse_locked(switching=True)
-    if wanted:
+    if "active_profile" in body and wanted:
         picks = next(p["phase_models"] for p in profiles.admin_view()["profiles"] if p["name"] == wanted)
         missing = profiles.missing_phases(picks)
         if missing:
@@ -703,6 +736,8 @@ def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user))
     if body.create and any(p["name"] == name for p in profiles.admin_view()["profiles"]):
         raise api_error(409, "profile_exists", name=name)
     _refuse_locked(profile=name)
+    if not body.enabled:
+        _refuse_active(name)
     try:
         if body.new_name and body.new_name != name:
             picks = body.phase_models
@@ -743,6 +778,7 @@ def delete_profile(name: str, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     _refuse_locked(profile=name)
+    _refuse_active(name)
     try:
         profiles.delete_profile(name)
     except ProfileError as e:
@@ -756,6 +792,7 @@ class ProviderBody(BaseModel):
     base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=apikeys.MAX_VALUE)  # write-only, see below
     color: str | None = Field(default=None, max_length=16)  # closed palette, Providers.COLORS
+    create: bool = False  # the "Add provider" form: refuse an existing id instead of editing that provider
 
 
 @protected.put("/settings/providers/{provider_id}", dependencies=[Depends(same_origin)], status_code=201)
@@ -769,9 +806,17 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
         raise api_error(403, "settings_forbidden")
     if body.api_key is not None and _CTRL.search(body.api_key):
         raise api_error(400, "api_key_invalid")
+    if body.api_key and not body.api_key.strip():
+        raise api_error(400, "api_key_invalid")
+    known = _provider(provider_id)
+    if body.create and known:
+        raise api_error(409, "provider_exists", name=provider_id)
     if body.api_key:
         _refuse_if_busy()  # before saving anything: a key that cannot be stored now must not be half-saved
     _refuse_locked(provider=provider_id)
+    if not known and not body.api_key and not _shares_key_name(provider_id) and _key_stored(provider_id):
+        # A key left under this name by a removed provider is not this one's: it goes before it exists.
+        _wait_for_job(_enqueue_key_removal(provider_id, user))
 
     def save(has_api_key: bool) -> None:
         try:
@@ -792,6 +837,23 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
         save(True)  # only now that the key is on its way to the worker
         _wait_for_job(job_id)
     return get_settings(user)
+
+
+def _provider(provider_id: str) -> dict | None:
+    return next((p for p in providers.admin_view()["providers"] if p["id"] == provider_id), None)
+
+
+def _key_stored(provider_id: str) -> bool:
+    name = apikeys.provider_key_name(provider_id)
+    return _api_key_status([name])[name]["set"]
+
+
+def _enqueue_key_removal(provider_id: str, user: str) -> int:
+    try:
+        return jobs.enqueue_maintenance("delete_api_key", user,
+                                        params={"name": apikeys.provider_key_name(provider_id)})
+    except (DuplicateJob, InvalidJob) as e:
+        raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
 
 
 def _refuse_if_busy() -> None:
@@ -820,16 +882,10 @@ def delete_provider_key(provider_id: str, user: str = Depends(require_user)):
     """Remove a provider's stored key, keeping the provider."""
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
-    if not any(p["id"] == provider_id and p["kind"] != "mock" for p in providers.admin_view()["providers"]):
+    if (_provider(provider_id) or {}).get("kind") in (None, "mock"):
         raise api_error(400, "provider_not_found", name=provider_id)
     _refuse_if_busy()
-    job_id = None
-    if not _shares_key_name(provider_id):
-        try:
-            job_id = jobs.enqueue_maintenance("delete_api_key", user,
-                                              params={"name": apikeys.provider_key_name(provider_id)})
-        except (DuplicateJob, InvalidJob) as e:
-            raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
+    job_id = None if _shares_key_name(provider_id) else _enqueue_key_removal(provider_id, user)
     try:
         providers.forget_api_key(provider_id)
     except ProviderError as e:
@@ -851,17 +907,20 @@ def delete_provider(provider_id: str, user: str = Depends(require_user)):
     if not _can_edit(user):
         raise api_error(403, "settings_forbidden")
     _refuse_locked(provider=provider_id)
+    known = _provider(provider_id)
+    if known and known["kind"] != "mock" and not _shares_key_name(provider_id):  # its stored key goes with it
+        # Queued before the provider goes: if the key cannot be removed now, nothing is removed.
+        try:
+            jobs.enqueue_maintenance("delete_api_key", user,
+                                     params={"name": apikeys.provider_key_name(provider_id)})
+        except (DuplicateJob, InvalidJob) as e:
+            if known.get("has_api_key") or _key_stored(provider_id):
+                raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
     try:
         providers.delete_provider(provider_id)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
     _forget_in_profiles(provider_id)
-    key_name = apikeys.provider_key_name(provider_id)
-    if not _shares_key_name(provider_id):  # its stored key goes with it
-        try:
-            jobs.enqueue_maintenance("delete_api_key", user, params={"name": key_name})
-        except (DuplicateJob, InvalidJob):
-            pass  # something is running: the key stays in the worker's file, used by nothing
     return get_settings(user)
 
 
@@ -1064,7 +1123,7 @@ def get_usage(project: str | None = Query(None, max_length=200), since: float | 
         raise api_error(400, "invalid_group")
     ids = [j["id"] for j in jobs.list_jobs(None) if j["action"] in ACTIONS] if scope == "current" else None
     return ledger.usage(project=project, since=since, until=until, group=group, real=real,
-                        price_as=price_as, include_synthetic=synthetic, job_ids=ids)
+                        price_as=price_as, include_synthetic=synthetic, job_ids=ids, local_ids=providers.local_ids())
 
 
 @protected.get("/jobs/{job_id}")
@@ -1081,7 +1140,8 @@ def get_job(job_id: int):
         # queried on the hot /api/audit poll, only here, on demand.
         if job.get("started_at") and job.get("finished_at"):  # same definition as the Journey's last run
             job["elapsed"] = round(job["finished_at"] - job["started_at"], 1)
-        u = ledger.usage(job_ids=[job_id])["total"]
+        u = ledger.usage(job_ids=[job_id], local_ids=providers.local_ids())["total"]
+        job["unpriced_steps"] = u["unpriced_steps"]
         job["cost"] = round(u["cost"], 4)
         job["cost_uncached"] = round(u["cost_uncached"], 4)
     return {"worker": jobs.worker_state(), "job": job}

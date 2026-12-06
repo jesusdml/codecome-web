@@ -89,13 +89,23 @@ function View({ route }) {
   }
 }
 
+// "First steps" pulses until this user has opened it once (remembered per browser and user).
+const stepsKey = user => "firststeps_seen:" + user;
+const stepsSeen = user => { try { return localStorage.getItem(stepsKey(user)) === "1"; } catch (e) { return true; } };
+
 function Shell({ user, onOut }) {
   const route = useRoute();
+  const [seen, setSeen] = useState(() => stepsSeen(user));
+  useEffect(() => {
+    if (route.name !== "first-steps" || seen) return;
+    try { localStorage.setItem(stepsKey(user), "1"); } catch (e) { /* private mode: it just pulses again next time */ }
+    setSeen(true);
+  }, [route.name]);
   const tab = route.name === "home" ? "" : ["learn", "first-steps", "report", "settings", "archive"].includes(route.name) ? route.name : route.name.startsWith("job") ? "jobs" : "findings";
   return html`
     <header class="top">
       <h1>CodeCome</h1><span class="mut small">· ${user}</span><span class="grow"></span>
-      <a class=${"toplink" + (route.name === "first-steps" ? " on" : "")} href="#/first-steps"><${Icon} name="compass" /> ${t("tab.first_steps")}</a>
+      <a class=${"toplink" + (route.name === "first-steps" ? " on" : "") + (seen ? "" : " attn")} href="#/first-steps"><${Icon} name="compass" /> ${t("tab.first_steps")}</a>
       <a class=${"toplink" + (route.name === "learn" ? " on" : "")} href="#/learn"><${Icon} name="book" /> ${t("tab.learn")}</a>
       <a class=${"toplink" + (route.name === "archive" ? " on" : "")} href="#/archive"><${Icon} name="box" /> ${t("tab.archive")}</a>
       <a class=${"toplink" + (route.name === "settings" ? " on" : "")} href="#/settings"><${Icon} name="gear" /> ${t("tab.settings")}</a>

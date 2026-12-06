@@ -21,7 +21,8 @@ function Kpis({ usage, jobs, matrix }) {
   const live = matrix.filter(r => !r.discarded);
   const proven = live.filter(r => r.status === "CONFIRMED" || r.status === "EXPLOITED").length;
   const tiles = [
-    ["dash.cost", usd(tot.cost), t("dash.uncached", { v: usd(tot.cost_uncached) })],
+    ["dash.cost", usd(tot.cost), tot.unpriced_steps ? t("dash.unpriced", { n: tot.unpriced_steps })
+      : t("dash.uncached", { v: usd(tot.cost_uncached) })],
     ["dash.saved", Math.round(saved * 100) + "%", t("dash.saved_hint")],
     ["dash.tokens", num(sumTk(tot.tokens)), t("dash.steps", { n: tot.steps })],
     ["dash.machine", secs(machine), t("dash.jobs", { n: jobs.length })],

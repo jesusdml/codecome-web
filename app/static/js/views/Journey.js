@@ -114,13 +114,13 @@ function Actions({ p, primary }) {
   const [msg, setMsg] = useState(""), [ask, setAsk] = useState(null);
   const L = p.launch;
   const done = p.status === "done";
+  const stoppable = p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued");
   const label = p.status === "failed" ? t("card.retry") : done ? t("card.repeat") : t("card.launch");
   return html`<div class="actions">
     ${L.allowed
       ? html`<button class=${"btn" + (primary ? " primary" : "")} onClick=${() => launch("phase-" + p.key, null, p.key, done, setMsg, p.status === "failed", setAsk)}><${Icon} name="play" /> ${label}</button>`
       : html`<${Blocked} reasons=${L.reasons} />`}
-    ${(L.allowed || (p.last_run && p.last_run.status === "running")) && html` <${EmergencyStop}
-      job=${p.last_run && p.last_run.status === "running" ? p.last_run.job : null} />`}
+    ${(L.allowed || stoppable) && html` <${EmergencyStop} job=${stoppable ? p.last_run.job : null} />`}
     ${p.key === "6" && p.artifacts && p.artifacts.found > 0 && html` <a class="btn" href="#/report"><${Icon} name="file" /> ${t("report.open")}</a>`}
     ${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued") &&
       html` <a class="small" href=${"#/job/" + p.last_run.job}>${t("card.view_job")} ›</a>`}

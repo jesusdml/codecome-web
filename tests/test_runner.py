@@ -151,3 +151,31 @@ def test_console_heartbeats_do_not_hide_a_stalled_job(tmp_path):
     t.join(10)
     assert state == "stalled"
     assert beats["count"] >= 3 and beats["last_age"] < 2  # and still the heartbeats are visible
+
+
+def test_a_process_that_left_the_jobs_group_does_not_outlive_it(tmp_path):
+    pidfile = tmp_path / "pid"
+    code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+            " start_new_session=True); open(sys.argv[1], 'w').write(str(p.pid))")
+    db, runner, jid, job = setup(tmp_path, "ok")
+    runner.argv_builder = lambda action, finding: [sys.executable, "-c", code, str(pidfile)]
+    assert runner.run(job) == "done"
+    stat = Path(f"/proc/{pidfile.read_text()}/stat")
+    end = time.monotonic() + 5
+    while stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z" and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
+@pytest.mark.parametrize("mode,model", [("blocked", "anthropic/claude-x"), ("blocked_log", "?")])
+def test_content_filter_block_is_named(tmp_path, monkeypatch, mode, model):
+    monkeypatch.delenv("CODECOME_MODEL", raising=False)
+    db, runner, jid, job = setup(tmp_path, mode)
+    assert runner.run(job) == "failed"
+    assert db.get(jid)["error"] == {"code": "model_blocked", "params": {"model": model}}
+
+
+def test_block_the_run_recovered_from_is_not_blamed(tmp_path):
+    db, runner, jid, job = setup(tmp_path, "filtered_then_ok")
+    assert runner.run(job) == "failed"
+    assert db.get(jid)["error"]["code"] == "exit_code"

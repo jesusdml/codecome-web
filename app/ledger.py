@@ -45,7 +45,9 @@ def is_local(provider: str | None) -> bool:
 
 
 def is_synthetic(profile: str | None, provider: str | None) -> bool:
-    return profile == "mock" or (provider or "") == "test"
+    """Invented numbers: only what the mock model produced. The profile's name says nothing - a "mock"
+    profile edited to use real models, or a real model picked while it is active, is real spending."""
+    return (provider or "") == "test" or (not provider and profile == "mock")
 
 
 def _day(ts: float) -> str:
@@ -176,9 +178,11 @@ class Ledger:
 
     def usage(self, *, project: str | None = None, since: float | None = None, until: float | None = None,
               group: str = "phase", real: bool = False, price_as: str | None = None,
-              include_synthetic: bool = False, job_ids: list[int] | None = None) -> dict:
+              include_synthetic: bool = False, job_ids: list[int] | None = None,
+              local_ids: frozenset[str] | set[str] = frozenset()) -> dict:
         """Totals and groups. Mock steps are excluded unless asked; `real` also drops local models.
-        `price_as` prices every step as if it ran on that model (the "and with another model?" question)."""
+        `price_as` prices every step as if it ran on that model (the "and with another model?" question).
+        `local_ids`: opencode provider ids that Settings knows to be on this network."""
         if group not in GROUPS:
             raise ValueError("invalid_group")
         if not self.path.exists() or job_ids == []:
@@ -204,7 +208,7 @@ class Ledger:
         groups: dict[str, dict] = {}
         total = self._bucket()
         for r in rows:
-            local = is_local(r["provider"])
+            local = is_local(r["provider"]) or r["provider"] in local_ids
             if real and local and not price_as:
                 continue
             key = {"phase": r["phase"], "day": _day(r["ts"]), "model": r["model"] or "?",

@@ -125,7 +125,9 @@
     border:2px solid var(--line); display:flex; align-items:center; justify-content:center; color:#fff; }
   .dot-state svg.ico { width:8px; height:8px; stroke-width:3; }
   .card.st-running { border-color:var(--info); } .card.st-failed { border-color:var(--bad); }
-  .card header { display:flex; align-items:center; gap:10px; margin:0 0 8px; }
+  .card header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 0 8px; }
+  .card header .mpick { flex-wrap:wrap; min-width:0; max-width:100%; }
+  .card header .mpick, .card header .mpick * { white-space:normal; overflow-wrap:anywhere; min-width:0; }
   .card header h3 { margin:0; font-size:17px; }
   .card .num { font-weight:700; color:var(--mut); min-width:1.6em; }
   .field { display:grid; grid-template-columns:120px 1fr; gap:10px; padding:3px 0; font-size:14px; }
@@ -397,6 +399,9 @@
   /* header links + language picker with drawn flags */
   .toplink { font-size:13.5px; font-weight:600; color:var(--ink-2); text-decoration:none; padding:5px 10px; border-radius:999px; white-space:nowrap; }
   .toplink:hover { background:var(--card); } .toplink.on { background:var(--fg); color:var(--bg); }
+  .toplink.attn { background:var(--orange-soft); color:var(--orange-2); animation:attn 1.6s ease-in-out infinite; }
+  @keyframes attn { 0%,100% { box-shadow:0 0 0 0 rgba(241,143,29,.55); } 50% { box-shadow:0 0 0 7px rgba(241,143,29,0); } }
+  @media (prefers-reduced-motion: reduce) { .toplink.attn { animation:none; box-shadow:0 0 0 2px var(--orange); } }
   svg.flag { width:20px; height:14px; border-radius:3px; box-shadow:0 0 0 1px rgba(0,0,0,.12); flex:none; }
   .langpick { position:relative; }
   .langbtn { display:inline-flex; align-items:center; gap:7px; font:600 13.5px var(--sans); color:var(--ink-2); background:var(--bg);

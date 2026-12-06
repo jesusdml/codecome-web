@@ -14,6 +14,7 @@ import signal
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -22,15 +23,19 @@ import sys
 
 import yaml
 
-from . import apikeys, oneshot
+from . import apikeys, oneshot, warmup_lock
 from .jobs import MAINT_ACTIONS, JobDB, build_argv, err
 from .safe_extract import ExtractError
 from .ledger import Ledger
 from .profiles import ANTHROPIC_KEY_FROM, ProfileError, Profiles
 from .providers import ProviderError
-from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail,
+from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail, log_says_filtered,
                       beat_summary, classify, host_info)
 
+OPENCODE_SETUP_WAIT_S = 1500  # the warm-up gives up by itself well before (two starts of 600 s at most)
+
+# Every process of a job inherits it, also the ones that leave its group.
+JOB_MARK = "CCW_JOB_MARK"
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "TZ")
 ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "ANTHROPIC_", "OLLAMA_", "DOCKER_", "XDG_")
 
@@ -115,7 +120,8 @@ class Runner:
                  stall_s: float = 180.0, clock: Callable[[], float] = time.time,
                  ledger: Ledger | None = None, ingest_every: float = 15.0,
                  maintenance: dict[str, MaintHandler] | None = None, secrets_dir: Path | None = None,
-                 api_keys_path: Path | None = None):
+                 api_keys_path: Path | None = None, warmup_path: Path | None = None):
+        self.warmup_path = warmup_path or warmup_lock.default_path()
         self.db = db
         self.root = Path(root)
         self.profiles = profiles
@@ -151,6 +157,20 @@ class Runner:
         except (sqlite3.Error, OSError, KeyError) as e:
             print(f"ledger: {e!r}", file=sys.stderr)
             tail._steps = steps + tail._steps  # retry on the next round
+
+    @staticmethod
+    def _kill_marked(mark: str) -> None:
+        """CodeCome starts `opencode serve` in a session of its own: stopped while starting up, it
+        outlives the job's process group. Whatever still carries this job's mark goes."""
+        wanted = f"{JOB_MARK}={mark}".encode()
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit() or int(d.name) == os.getpid():
+                continue
+            try:
+                if wanted in (d / "environ").read_bytes().split(b"\0"):
+                    os.kill(int(d.name), signal.SIGKILL)
+            except OSError:  # gone meanwhile, or not ours
+                pass
 
     @staticmethod
     def _killpg(pgid: int, sig: int) -> None:
@@ -213,6 +233,32 @@ class Runner:
         self.db.finish(jid, "done", 0)
         return "done"
 
+    def _wait_for_opencode(self, jid: int, log_path: Path) -> bool:
+        """Right after installing, opencode may still be setting itself up in the background: a phase
+        started meanwhile would give up on it. False if the user stopped the job while waiting."""
+        if not warmup_lock.busy(self.warmup_path):
+            return True
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("Waiting: opencode is finishing its first-time setup (a few minutes, only once)...\n")
+        deadline = self.clock() + OPENCODE_SETUP_WAIT_S
+        while warmup_lock.busy(self.warmup_path) and self.clock() < deadline:
+            if self.db.cancel_requested(jid):
+                return False
+            self.db.beat(os.getpid())
+            time.sleep(self.interval)
+        return True
+
+    def _why_failed(self, rc: int, tail: TranscriptTail, log_path: Path, launched: str | None) -> str:
+        """A cause the user can act on, when there is one to tell; otherwise just the exit code."""
+        tail.poll(set(), self.clock())  # whatever was written right before it ended
+        if tail.blocked or log_says_filtered(log_path):
+            name = tail.blocked or tail.model or launched or "?"
+            providers = self.profiles.providers if self.profiles is not None else None
+            if providers is not None and "/" in name:  # as Settings names it, not as opencode does
+                name = providers.combo_name(*name.split("/", 1))
+            return err("model_blocked", model=name)
+        return err("exit_code", code=rc)
+
     def run(self, job: dict) -> str:
         jid = job["id"]
         if job["action"] in MAINT_ACTIONS:
@@ -229,6 +275,10 @@ class Runner:
                 self.db.finish(jid, "failed", None, err("profile_unavailable", reason=e.code, name=job.get("profile") or ""))
                 return "failed"
         apikeys.for_model(env, env.pop(ANTHROPIC_KEY_FROM, None))
+        env[JOB_MARK] = mark = uuid.uuid4().hex
+        if not self._wait_for_opencode(jid, log_path):
+            self.db.finish(jid, "cancelled", None)
+            return "cancelled"
         # Taken before launch: nothing touches itemdb/ or runs/ between claim and here, so the
         # window still covers exactly this job, but measured with the filesystem's own clock.
         fs_since = fs_clock(self.root)
@@ -253,6 +303,9 @@ class Runner:
         cancelled = timed_out = False
         term_at: float | None = None
         last_ingest = started
+        # Every process the job's group ever had, and the leader: a phase that ends fast may be gone
+        # before the next sample, but what it wrote to the transcript must still be read.
+        seen_pids: set[int] = {pgid}
 
         while True:
             rc = proc.poll()
@@ -260,7 +313,8 @@ class Runner:
 
             s = sampler.sample()
             logtail.poll(now)
-            tail.poll(set(s["pids"]), now)
+            seen_pids.update(s["pids"])
+            tail.poll(seen_pids, now)
             cpu_hist.append(s["cpu_pct"])
             if s["cpu_pct"] >= CPU_ACTIVE_PCT:
                 last_signal = now
@@ -308,6 +362,7 @@ class Runner:
             time.sleep(self.interval)
 
         self._killpg(pgid, signal.SIGKILL)  # leave no orphans from the group
+        self._kill_marked(mark)             # nor from the sessions they opened
         # Partial output of failed or cancelled jobs counts too: it explains what is half done.
         since = fs_since if fs_since is not None else (job.get("started_at") or started)
         self.db.set_produced(jid, produced_files(self.root, since))
@@ -318,7 +373,7 @@ class Runner:
         elif rc == 0:
             status, error = "done", None
         else:
-            status, error = "failed", err("exit_code", code=rc)
+            status, error = "failed", self._why_failed(rc, tail, log_path, env.get("CODECOME_MODEL"))
         self.db.finish(jid, status, rc, error)
         return status
 

@@ -80,7 +80,7 @@ class FakeModel(BaseHTTPRequestHandler):
             base = {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model}
             chunks = [
                 {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]},
-                {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": self.server.finish}],
                  "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}},
             ]
             out = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
@@ -104,6 +104,7 @@ class Bench:
         self._prepare_codecome(Path(codecome))
         self.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
         self.fake.seen = []
+        self.fake.finish = "stop"  # "content_filter": the provider blocks the answer
         self.fake.delay = 0.0  # raised by a test that needs a phase to stay running
         threading.Thread(target=self.fake.serve_forever, daemon=True).start()
         self.fake_url = f"http://127.0.0.1:{self.fake.server_address[1]}/v1"

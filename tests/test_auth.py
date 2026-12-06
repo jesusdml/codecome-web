@@ -142,3 +142,17 @@ def test_security_headers(monkeypatch):
 def test_no_openapi_exposed(monkeypatch):
     c, _ = make(monkeypatch)
     assert c.get("/openapi.json").status_code == 404 and c.get("/docs").status_code == 404
+
+
+def test_a_user_added_while_the_web_runs_can_sign_in(tmp_path, monkeypatch):
+    import json
+    from app.auth import Auth, hash_password
+    path = tmp_path / "users.json"
+    monkeypatch.setenv("CODECOME_USERS", str(path))
+    a = Auth.from_env(tmp_path)
+    assert not a.check_login("1.2.3.4", "second", "a-long-password-1")
+    path.write_text(json.dumps({"second": hash_password("a-long-password-1")}))
+    assert a.check_login("1.2.3.4", "second", "a-long-password-1")
+    token = a.make_token("second")
+    path.write_text("{not json")  # half-written: keep what was loaded
+    assert a.read_token(token) == "second"

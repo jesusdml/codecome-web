@@ -232,3 +232,16 @@ def test_usage_of_the_current_audit_only(monkeypatch, tmp_path):
     db.untag_audit("discarded-20261127-120000")
     assert c.get("/api/usage?scope=current").json()["total"]["steps"] == 1
     assert c.get("/api/usage?scope=bad").status_code == 422
+
+
+def test_only_the_mock_model_is_simulated_and_only_local_addresses_are_free(tmp_path):
+    from app.ledger import is_synthetic
+    from app.providers import Providers
+    assert is_synthetic("mock", "test") and is_synthetic("any", "test")
+    assert not is_synthetic("mock", "anthropic")  # a real model under the profile called "mock"
+    pr = Providers(tmp_path / "providers.json")
+    pr.write_provider("Lab", kind="local", label="Lab", base_url="http://gpu.lan:11434/v1")
+    pr.write_provider("Away", kind="local", label="Away", base_url="https://api.example.com/v1")
+    ids = pr.local_ids()
+    oc = {p["id"]: p["opencode_provider_id"] for p in pr.admin_view()["providers"]}
+    assert oc["Lab"] in ids and oc["Away"] not in ids

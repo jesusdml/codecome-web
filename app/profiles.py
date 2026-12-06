@@ -30,6 +30,7 @@ ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "MOCKLLM_", "OLLAMA_")
 MAX_VALUE = 512
 PHASE_KEYS = ("1", "2", "3", "4", "5", "6")
+STALL_TIMEOUT = {"local": "1800", "anthropic": "600"}  # seconds without output, by kind of provider
 # provider_id/model: exactly what app/providers.py accepts for each half (an id never contains "/").
 COMBO_RE = re.compile(ID_RE.pattern.removesuffix("$") + "/" + MODEL_NAME_RE.pattern.removeprefix("^"))
 
@@ -222,7 +223,7 @@ class Profiles:
         if old_name not in d["profiles"]:
             raise ProfileError("profile_not_found")
         if new_name in d["profiles"]:
-            raise ProfileError("profiles_invalid", reason="name_taken", name=new_name)
+            raise ProfileError("profile_exists", name=new_name)
         d["profiles"][new_name] = d["profiles"].pop(old_name)
         if d["default"] == old_name:
             d["default"] = new_name
@@ -239,8 +240,11 @@ class Profiles:
             raise ProfileError("profile_not_found")
         if len(d["profiles"]) <= 1:
             raise ProfileError("profiles_invalid", reason="last_profile", name=name)
-        if d["default"] == name:
-            raise ProfileError("profiles_invalid", reason="is_default", name=name)
+        if d["default"] == name:  # the file's fallback: another one may well be the active one
+            active = self._read()["default"]
+            if active == name:
+                raise ProfileError("profile_active", name=name)
+            d["default"] = active
         del d["profiles"][name]
         self._write(_validate(d))
 
@@ -320,6 +324,9 @@ class Profiles:
             self.check_model(combo, action or "")
             pid, _, mname = combo.partition("/")
             out["CODECOME_MODEL"] = self.providers.model_id(pid, mname)
+            kind = self.providers.kind(pid)
+            if kind in STALL_TIMEOUT:  # CodeCome's own default (180 s) gives up on a slow model
+                out.setdefault("CODECOME_BUSY_STALL_TIMEOUT", STALL_TIMEOUT[kind])
             key = self.providers.anthropic_key_name(pid)
             if key:
                 out[ANTHROPIC_KEY_FROM] = key

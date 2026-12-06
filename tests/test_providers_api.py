@@ -168,3 +168,146 @@ def test_a_profile_is_only_saved_activated_and_launched_whole(c, monkeypatch, tm
     assert main.profiles.env("p", "phase-1")["CODECOME_MODEL"].endswith("/b")
     c.put("/api/settings/providers/box/models", json={"name": "b", "enabled": False})
     assert code(c.post("/api/jobs", json={"action": "phase-1", "profile": "p"})) == "model_not_found"
+
+
+# ---------- keys never reach another server; the active profile never changes on its own ----------
+LOCAL = {"kind": "local", "label": "Lab", "base_url": "http://lab.invalid/v1"}
+
+
+def stored_key(jobs, name):
+    """What the page knows of a key: the last set/delete job the worker finished."""
+    job = jobs.enqueue_maintenance("set_api_key", "ana", params={"name": name})
+    jobs.claim_next(main.LOG_DIR)
+    jobs.set_result(job, {"name": name, "masked": "…GGGG", "set_at": 1})
+    jobs.finish(job, "done", 0)
+
+
+def run_something(jobs):
+    jobs.enqueue_maintenance("discover_models", "ana", params={"provider_id": "x"})
+
+
+def queued(jobs):
+    return [(j["action"], j["status"]) for j in jobs.list_jobs() if j["status"] in ("queued", "running")]
+
+
+def test_adding_a_provider_never_overwrites_one_with_the_same_id(c):
+    assert c.put("/api/settings/providers/Lab", json={**LOCAL, "create": True}).status_code == 201
+    r = c.put("/api/settings/providers/Lab", json={**LOCAL, "base_url": "http://other.invalid/v1", "create": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "provider_exists"
+    assert by_id(c.get("/api/settings").json(), "Lab")["base_url"] == LOCAL["base_url"]
+    # editing it is still possible
+    assert c.put("/api/settings/providers/Lab", json={**LOCAL, "label": "Renamed"}).status_code == 201
+
+
+def test_a_provider_with_a_key_is_not_deleted_while_something_runs(c):
+    c.put("/api/settings/providers/Gone", json=LOCAL)
+    stored_key(main.jobs, "CCW_GONE_API_KEY")
+    run_something(main.jobs)
+    r = c.delete("/api/settings/providers/Gone")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "jobs_active"
+    assert by_id(c.get("/api/settings").json(), "Gone")  # nothing was half-removed
+
+
+def test_deleting_a_provider_deletes_its_stored_key(c):
+    c.put("/api/settings/providers/Gone", json=LOCAL)
+    stored_key(main.jobs, "CCW_GONE_API_KEY")
+    assert c.delete("/api/settings/providers/Gone").status_code == 200
+    assert queued(main.jobs) == [("delete_api_key", "queued")]
+
+
+def test_a_provider_without_a_key_can_be_deleted_while_something_runs(c):
+    c.put("/api/settings/providers/Free", json=LOCAL)
+    run_something(main.jobs)
+    assert c.delete("/api/settings/providers/Free").status_code == 200
+
+
+def test_a_new_provider_does_not_inherit_a_leftover_key(c):
+    stored_key(main.jobs, "CCW_GONE_API_KEY")  # left behind by an earlier version
+    assert c.put("/api/settings/providers/Gone", json={**LOCAL, "create": True}).status_code == 201
+    assert queued(main.jobs) == [("delete_api_key", "queued")]
+
+
+def test_a_leftover_key_blocks_the_new_provider_while_something_runs(c):
+    stored_key(main.jobs, "CCW_GONE_API_KEY")
+    run_something(main.jobs)
+    r = c.put("/api/settings/providers/Gone", json={**LOCAL, "create": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "jobs_active"
+    assert not any(p["id"] == "Gone" for p in c.get("/api/settings").json()["providers"])
+
+
+@pytest.fixture()
+def two_profiles(c, monkeypatch, tmp_path):
+    path = tmp_path / "profiles.json"
+    picks = {k: "mock/mockmodel" for k in "123456"}
+    path.write_text(json.dumps({"default": "mock", "profiles": {"mock": {"phase_models": picks},
+                                                                "mine": {"phase_models": picks}}}))
+    monkeypatch.setattr(main, "settings", Settings(tmp_path / "settings.json"))
+    monkeypatch.setattr(main, "profiles", Profiles(path, main.settings, providers=main.providers))
+    assert c.put("/api/settings", json={"active_profile": "mine"}).status_code == 200
+    return c
+
+
+def active(c):
+    return c.get("/api/settings").json()["default_profile"]
+
+
+@pytest.mark.parametrize("name", ["mine", "mock"])  # picked on the page, and the one named in the file
+def test_the_active_profile_cannot_be_disabled(two_profiles, name):
+    c = two_profiles
+    assert c.put("/api/settings", json={"active_profile": name}).status_code == 200
+    r = c.put(f"/api/settings/profiles/{name}", json={"enabled": False})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "profile_active"
+    assert active(c) == name
+
+
+def test_the_active_profile_cannot_be_deleted(two_profiles):
+    c = two_profiles
+    r = c.delete("/api/settings/profiles/mine")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "profile_active"
+    assert active(c) == "mine"
+
+
+def test_an_inactive_profile_can_be_disabled_and_deleted(two_profiles):
+    c = two_profiles
+    assert c.put("/api/settings", json={"active_profile": "mock"}).status_code == 200
+    assert c.put("/api/settings/profiles/mine", json={"enabled": False}).status_code == 201
+    assert c.delete("/api/settings/profiles/mine").status_code == 200
+    assert active(c) == "mock"
+
+
+def test_a_disabled_profile_cannot_be_made_active(two_profiles):
+    c = two_profiles
+    assert c.put("/api/settings/profiles/mock", json={"enabled": False}).status_code == 201
+    r = c.put("/api/settings", json={"active_profile": "mock"})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "profile_disabled"
+    assert active(c) == "mine"
+
+
+def test_a_blank_key_is_refused_before_anything_is_saved(c):
+    r = c.put("/api/settings/providers/Blank", json={**LOCAL, "api_key": "   "})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "api_key_invalid"
+    assert not any(p["id"] == "Blank" for p in c.get("/api/settings").json()["providers"])
+
+
+def test_activating_a_profile_keeps_the_default_language(two_profiles):
+    c = two_profiles
+    assert c.put("/api/settings", json={"default_lang": "es"}).status_code == 200
+    assert c.put("/api/settings", json={"active_profile": "mock"}).status_code == 200
+    assert main.settings.read_raw()["default_lang"] == "es" and active(c) == "mock"
+
+
+def test_renaming_onto_a_taken_name_says_so_and_the_old_fallback_can_go(two_profiles):
+    c = two_profiles
+    picks = {k: "mock/mockmodel" for k in "123456"}
+    r = c.put("/api/settings/profiles/mock", json={"new_name": "mine", "phase_models": picks})
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "profile_exists"
+    assert c.delete("/api/settings/profiles/mock").status_code == 200  # the file's default, not the active one
+    assert active(c) == "mine"
+
+
+def test_a_phase_of_a_local_model_waits_longer_than_codecomes_default(c, tmp_path):
+    main.providers.write_provider("Lab", kind="local", label="Lab", base_url=LOCAL["base_url"])
+    main.providers.set_model("Lab", "m1")
+    prof = Profiles(tmp_path / "p.json", providers=main.providers)
+    prof.write_profile("mine", phase_models={k: "Lab/m1" for k in "123456"})
+    assert prof.env("mine", "phase-1")["CODECOME_BUSY_STALL_TIMEOUT"] == "1800"

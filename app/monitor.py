@@ -203,6 +203,23 @@ def _add_usage(a: dict, b: dict) -> dict:
     return out
 
 
+# What opencode reports when the provider's content filter cuts the model off.
+FILTERED = ("content-filter", "content_filter")
+# CodeCome's own closing line, for a run whose transcript was never seen.
+FILTERED_LOG_RE = re.compile(
+    r"reason:\s+CodeCome\s+observed\s+finish\s+reason\s+'content[-_]filter',\s+which\s+means")
+
+
+def log_says_filtered(path: Path, tail_bytes: int = 65536) -> bool:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - tail_bytes))
+            text = f.read(tail_bytes).decode("utf-8", "replace")
+    except OSError:
+        return False
+    return bool(FILTERED_LOG_RE.search(ANSI_RE.sub("", text)))
+
+
 class TranscriptTail:
     """Reads CodeCome's JSONL transcripts whose PID belongs to the group."""
 
@@ -229,6 +246,8 @@ class TranscriptTail:
         self._steps: list[dict] = []
         self._msgs: dict[str, dict] = {}  # message id -> agent/provider/model
         self._model_pair: tuple[str | None, str | None] = (None, None)
+        # "provider/model" whose last answer the content filter cut, if nothing finished well after it.
+        self.blocked: str | None = None
 
     def _discover(self, pids: set[int]) -> None:
         try:
@@ -302,8 +321,17 @@ class TranscriptTail:
                     "agent": info.get("agent"),
                     "provider": info.get("providerID") or m.get("providerID"),
                     "model": info.get("modelID") or m.get("modelID") or m.get("id")}
+        elif t == "session.error":
+            error = props.get("error")
+            if isinstance(error, dict) and error.get("name") == "ContentFilterError":
+                self.blocked = self.blocked or self.model or "?"
         elif t == "message.part.updated":
             part = props.get("part") or {}
+            if part.get("type") == "step-finish" and part.get("reason"):
+                msg = self._msgs.get(part.get("messageID"), {})
+                provider, model = msg.get("provider") or self._model_pair[0], msg.get("model") or self._model_pair[1]
+                self.blocked = None if part["reason"] not in FILTERED else (
+                    f"{provider}/{model}" if provider and model else self.model or "?")
             if part.get("type") == "step-finish" and part.get("id") and part.get("sessionID"):
                 msg = self._msgs.get(part.get("messageID"), {})
                 pm = PHASE_RE.match(src.name) if src is not None else None

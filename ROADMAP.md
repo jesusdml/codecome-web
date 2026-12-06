@@ -27,6 +27,8 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   install (`get.sh`).
 - **v1.2.4** — Review of models and keys: every phase has its own visible model; keys never reach
   another provider; what a run used is shown and kept; a rescue offers its profile back.
+- **v1.2.5** — A refused phase says why; opencode is set up in the background while installing;
+  emptying and archiving also remove the copies of the code kept by CodeCome and opencode.
 
 ## Still planned — Administration
 

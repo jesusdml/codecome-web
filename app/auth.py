@@ -73,7 +73,8 @@ def load_users(path: Path) -> dict[str, str]:
 
 class Auth:
     def __init__(self, users: dict[str, str], secret: bytes, *, secure_cookie: bool = False,
-                 now=time.time):
+                 now=time.time, users_path: Path | None = None):
+        self.users_path, self._users_mtime = users_path, None
         self.users = users
         self.secret = secret
         self.secure_cookie = secure_cookie
@@ -84,11 +85,25 @@ class Auth:
     @classmethod
     def from_env(cls, data_dir: Path) -> "Auth":
         data_dir.mkdir(parents=True, exist_ok=True)
+        users_path = Path(os.environ.get("CODECOME_USERS", data_dir / "users.json"))
         return cls(
-            load_users(Path(os.environ.get("CODECOME_USERS", data_dir / "users.json"))),
+            load_users(users_path),
             load_secret(data_dir / "secret.key"),
             secure_cookie=os.environ.get("CODECOME_COOKIE_SECURE") == "1",
+            users_path=users_path,
         )
+
+    def _reload(self) -> None:
+        """adduser.py writes the file while the web runs: read it again when it changed."""
+        if self.users_path is None:
+            return
+        try:
+            mtime = self.users_path.stat().st_mtime_ns
+            if mtime != self._users_mtime:
+                self.users = load_users(self.users_path)
+                self._users_mtime = mtime
+        except (OSError, ValueError, AttributeError):
+            pass  # unreadable or half-written: the users already loaded stay
 
     # --- attempt limit (per IP + user) ---
     def _key(self, ip: str, user: str) -> str:
@@ -127,6 +142,7 @@ class Auth:
     def check_login(self, ip: str, user: str, password: str) -> bool:
         if self.locked(ip, user):
             return False
+        self._reload()
         stored = self.users.get(user)
         ok = _verify_hash(password, stored or _DUMMY) and stored is not None
         if ok:
@@ -148,6 +164,7 @@ class Auth:
     def read_token(self, token: str | None) -> str | None:
         if not token or "." not in token:
             return None
+        self._reload()
         payload_s, sig = token.rsplit(".", 1)
         payload = payload_s.encode()
         # CC-0005 hardening note: compare as bytes, not str - hmac.compare_digest(str, str)

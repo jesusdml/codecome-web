@@ -80,6 +80,12 @@ export function Report() {
         lines: [["# CodeCome Report", "tc-dim"], [kb(d.size), "cmd"], [`recordings: ${(d.casts || d.recordings || []).length}`, "tc-blue"],
                 [`assumed: ${Object.keys(d.assumed || {}).length}`, "tc-yellow"]] }} />
     ${(ASSUMED = d.assumed || {}, null)}
+    ${!!(d.assumed_list || []).length && html`<section class="assumebox">
+      <b><${Icon} name="warn" /> ${t("report.assumed_title")}</b>
+      ${d.assumed_list.map(a => html`<div key=${a.finding + a.phase}><a href=${"#/finding/" + a.finding}>${a.finding}</a> · ${t(`phase.${a.phase}.title`)} ·${" "}
+        <span class="mut">${t("matrix.assumed_by", { who: a.by, when: new Date(a.at * 1000).toLocaleString() })}</span>
+        <div class="why">${a.reason}</div></div>`)}
+    </section>`}
     <${Markdown} tree=${d.tree} recs=${d.recordings} casts=${d.casts} />
   </article>`;
 }

@@ -196,6 +196,14 @@ codecome_venv() {
     || die "CodeCome's own 'make venv' failed in $CODECOME - read the error above (network? missing package?), then re-run this installer."
 }
 
+# An installation already here, wherever it was put: its web unit says where, its manifest the rest.
+UNIT_PREFIX=$(sed -n 's/^WorkingDirectory=//p' "$UNIT_DIR/codecome-web.service" 2>/dev/null | head -n 1 || true)
+OLD_MANIFEST="${OPT[PREFIX]:-${UNIT_PREFIX:-/opt/codecome-web}}"
+OLD_MANIFEST="${OLD_MANIFEST%/}/.install-manifest"
+if [ -z "${OPT[CODECOME]-}" ] && [ -f "$OLD_MANIFEST" ]; then
+  OPT[CODECOME]=$(sed -n 's/^CODECOME=//p' "$OLD_MANIFEST")
+fi
+
 # ---------------------------------------------------------------- 1. CodeCome first
 step "1/9 CodeCome"
 ask CODECOME "Where is CodeCome installed?" "${OPT[CODECOME]:-/opt/CodeCome}"
@@ -265,7 +273,7 @@ bash "$SRC/tools/fix-codecome-perms.sh" "$CODECOME" || true
 
 # ---------------------------------------------------------------- 2. where we go (and upgrade?)
 step "2/9 Where CodeCome Web goes"
-ask PREFIX "Install CodeCome Web in" "${OPT[PREFIX]:-/opt/codecome-web}"
+ask PREFIX "Install CodeCome Web in" "${UNIT_PREFIX:-/opt/codecome-web}"
 PREFIX=${PREFIX%/}; safe_path "$PREFIX"
 MANIFEST="$PREFIX/.install-manifest"
 if [ -f "$MANIFEST" ]; then
@@ -283,6 +291,17 @@ ask ARCHIVES "Encrypted archives in" "/opt/codecome-archives"; ARCHIVES=${ARCHIV
 for p in "$DATA" "$ARCHIVES"; do
   case "$p/" in "$CODECOME"/*) die "$p must not be inside CodeCome's folder." ;; esac
 done
+
+# Upgrading restarts the worker, which kills whatever phase it is running (and wastes what it cost).
+if [ "$UPGRADE" = 1 ] && [ -f "$DATA/jobs.db" ] && systemctl is-active --quiet codecome-worker; then
+  RUNNING=$(as_user "${OPT[WEB_USER]:-codecomeweb}" python3 -c 'import sqlite3, sys
+print(sqlite3.connect(sys.argv[1], timeout=10).execute("SELECT COUNT(*) FROM jobs WHERE status=?", ("running",)).fetchone()[0])' "$DATA/jobs.db") \
+    || die "Could not check whether a job is running ($DATA/jobs.db)."
+  if [ "$RUNNING" != 0 ]; then
+    warn "A job is running: upgrading now would stop it."
+    [ "$YES" != 1 ] && confirm "Upgrade anyway and stop it?" n || die "Nothing changed. Run it again when the job has ended."
+  fi
+fi
 
 # ---------------------------------------------------------------- 3. users
 step "3/9 Service users"
@@ -424,6 +443,22 @@ install -d -o "$WORKER_USER" -g "$GROUP" -m 2750 "$ARCHIVES"
 [ -e "$WORKER_HOME/worker.env" ] || install -o "$WORKER_USER" -g "$(id -gn "$WORKER_USER")" -m 0600 /dev/null "$WORKER_HOME/worker.env"
 say "code in $PREFIX, data in $DATA, archives in $ARCHIVES"
 
+# opencode's first start takes minutes: it runs on its own from here, while the rest goes on, and
+# carries on after this installer ends. Whatever needs opencode meanwhile waits for it (a lock).
+systemctl stop codecome-opencode-warmup 2>/dev/null || true
+systemctl reset-failed codecome-opencode-warmup 2>/dev/null || true
+if command -v opencode >/dev/null; then
+  if systemd-run --quiet --unit=codecome-opencode-warmup --uid="$WORKER_USER" \
+       --setenv=HOME="$WORKER_HOME" --setenv=USER="$WORKER_USER" --setenv=LANG=C.UTF-8 --setenv=TERM=dumb \
+       --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+       --setenv=OPENCODE_CONFIG="$PREFIX/config/opencode.json" --setenv=OPENCODE_ENABLE_EXA=1 --setenv=MOCKLLM_PORT=18080 \
+       "$PREFIX/.venv/bin/python" -I "$PREFIX/tools/opencode_warmup.py" "$CODECOME"; then
+    say "opencode's first-time setup started in the background"
+  else
+    warn "Could not start opencode's setup in the background: it will be done at the final check."
+  fi
+fi
+
 # ---------------------------------------------------------------- 7. HTTPS
 step "7/9 HTTPS (local CA)"
 # Every IPv4 this host can be reached on, the default route's first (user, 2026-11-30: in a VirtualBox
@@ -448,6 +483,9 @@ ask PORT "HTTPS port" "8100"
 # ---------------------------------------------------------------- 8. first admin + units
 step "8/9 First administrator and services"
 ADMINS=${OPT[ADMINS]-}
+# Administrators added by hand to the web unit stay: the unit is written again below.
+UNIT_ADMINS=$(sed -n 's/^Environment=CODECOME_ADMINS=//p' "$UNIT_DIR/codecome-web.service" 2>/dev/null | head -n 1 || true)
+if [ "$UPGRADE" = 1 ] && [[ "$UNIT_ADMINS" =~ ^[A-Za-z0-9_.,-]+$ ]]; then ADMINS=$UNIT_ADMINS; fi
 USERS_FILE="$DATA/users.json"
 if [ -n "${OPT[ADMIN]-}" ] || [ ! -s "$USERS_FILE" ]; then
   ask ADMIN "Name of the first admin web user" "${SUDO_USER:-admin}"
@@ -488,6 +526,8 @@ render "$PREFIX/deploy/templates/codecome-worker.service.in" "$UNIT_DIR/codecome
 render "$PREFIX/deploy/templates/codecome-mock.service.in" "$UNIT_DIR/codecome-mock.service"
 systemctl daemon-reload
 systemctl enable --now codecome-mock codecome-worker codecome-web >/dev/null
+# "enable --now" leaves a service that was never stopped running its old code.
+if [ "$UPGRADE" = 1 ]; then systemctl restart codecome-mock; fi
 
 # What earlier runs created is kept, so uninstall can undo all of it. Plain bash: values contain '|'.
 merged() {  # merged KEY current-items... -> previous + current, unique, space separated
@@ -511,9 +551,9 @@ mv "$MANIFEST.new" "$MANIFEST"; chmod 0644 "$MANIFEST"
 # ---------------------------------------------------------------- 9. check
 step "9/9 Checking that everything works"
 URL="https://$FIRST_IP:$PORT/"
-# Also does opencode's slow first-time setup, which would otherwise make the first audit fail.
+# opencode's first-time setup may still be running in the background: not waited for here.
 CHECK_FAILED=0
-"$PREFIX/deploy/check.sh" || CHECK_FAILED=1
+"$PREFIX/deploy/check.sh" --no-wait || CHECK_FAILED=1
 
 say ""
 say "CodeCome Web:  $URL"
@@ -532,6 +572,6 @@ say "  SHA-1   $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha1 | 
 say ""
 say "To audit with a real model, add an API key or a local model: set them in the web (Settings -> Providers); they are write-only and need no restart."
 say "More web users: sudo -u $WEB_USER env CODECOME_USERS=$USERS_FILE $PREFIX/.venv/bin/python $PREFIX/tools/adduser.py NAME"
-say "Uninstall: sudo $PREFIX/uninstall.sh   (keeps data, archives and users unless --purge)"
+say "Uninstall: sudo $PREFIX/uninstall.sh   (keeps configuration, data, archives and users unless --purge)"
 say "Check this installation again at any time: sudo $PREFIX/deploy/check.sh"
 [ "$CHECK_FAILED" = 0 ] || die "Installed, but the check above found problems: fix them before the first audit."

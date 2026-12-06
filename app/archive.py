@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import audit, gpgbox
+from . import audit, gpgbox, purge
 from .audit_view import project_name
 from .jobs import ACTIONS, JobDB
 from .project_cfg import EMPTY_SKELETON, ProjectNameError, read_name, set_empty, set_name, set_raw
@@ -311,6 +311,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
             set_empty(root / "codecome.yml")
         except (OSError, ProjectNameError) as e:
             log(f"could not clear the project name after archiving: {e}")
+        purge.audit_copies(root, data, [j["id"] for j in phase_jobs], log)  # all of it is in the archive
         log(f"workspace emptied: {removed} files removed")
         return {"archive": aid, "files": len(files), "bytes": total, "size": size}
 
@@ -358,7 +359,7 @@ def _valid_marks(raw) -> list[dict]:
     return out
 
 
-def make_reset_handler(root: Path, db: JobDB):
+def make_reset_handler(root: Path, db: JobDB, data: Path | None = None):
     """Empty the workspace WITHOUT archiving (the admin confirmed it is not worth keeping).
     Same emptying as an archive; the audit's jobs are set aside as discarded, marks cleared.
     The usage ledger is never touched (money spent stays on record)."""
@@ -371,6 +372,8 @@ def make_reset_handler(root: Path, db: JobDB):
         project = project_name(root)
         tag = f"discarded-{time.strftime('%Y%m%d-%H%M%S')}"
         removed = empty_workspace(root)
+        finished = [j["id"] for j in db.list_jobs(None) if j["status"] not in ("queued", "running")]
+        purge.audit_copies(root, data, finished, log)
         jobs = db.tag_audit(tag, maintenance=True)
         db.replace_marks([])
         try:  # no active project left to show (2026-11-30): never let this fail the reset itself
@@ -392,7 +395,19 @@ def _same_yaml(a: Path, b: Path) -> bool:
         return a.read_bytes() == b.read_bytes()
 
 
-def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
+def _restore_logs(src: Path, dst: Path, mine: set, log) -> None:
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for i in sorted(mine):
+            old, new = src / f"{int(i)}.log", dst / f"{int(i)}.log"
+            if old.is_file() and not old.is_symlink() and not new.exists():
+                shutil.copyfile(old, new)
+                os.chmod(new, 0o640)
+    except OSError as e:
+        log(f"warning: job outputs not restored ({e.strerror})")
+
+
+def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: Path | None = None):
     """`ledger`, if given, replays the archive's own `web/usage.json` snapshot (app/ledger.py
     `import_steps`) - the raw per-step rows the archive itself captured at archive time, verbatim,
     never recomputed. `INSERT OR IGNORE` makes this a safe no-op if the live ledger already has
@@ -496,6 +511,8 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None):
                 pass
             if skipped:
                 log(f"warning: job ids {skipped} are used by other jobs now; not restored")
+            if data is not None:  # the outputs come back with their jobs
+                _restore_logs(tmp / "web/logs", Path(data) / "logs", set(restored) | set(own), log)
             usage_rows = 0
             if ledger is not None:
                 try:  # only rows of jobs that really are this audit's again: never a stranger's id

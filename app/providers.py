@@ -18,11 +18,13 @@ itself knows the endpoint exists - same second-registry gap LYNX-ALPHA's context
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .jobs import CodedError
 
@@ -55,6 +57,14 @@ DEFAULT = {"providers": {
               "opencode_provider_id": MOCK_OPENCODE_PROVIDER_ID, "color": COLORS[0],
               "models": {"mockmodel": {"label": "Mock model", "enabled": True}}},  # the id opencode's "test" provider defines
 }}
+
+
+def _private_host(url: str | None) -> bool:
+    host = urlsplit(url or "").hostname or ""
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith((".local", ".lan", ".localdomain", ".home.arpa")))
 
 
 class ProviderError(CodedError):
@@ -167,6 +177,19 @@ class Providers:
     def combo_name(self, provider: str | None, model: str) -> str:
         """"provider/model" as Settings names it, from what opencode reported it ran."""
         return f"{self.opencode_names().get(provider, provider)}/{model}" if provider else model
+
+    def kind(self, provider_id: str) -> str | None:
+        return (self._read()["providers"].get(provider_id) or {}).get("kind")
+
+    def local_ids(self) -> set[str]:
+        """opencode ids of the providers whose address is on this machine or network: they cost no money.
+        An "OpenAI-compatible" provider out on the internet may well be a paid one: not included."""
+        try:
+            providers = self._read()["providers"]
+        except ProviderError:
+            return set()
+        return {p["opencode_provider_id"] for p in providers.values()
+                if p["kind"] == "local" and p["opencode_provider_id"] and _private_host(p["base_url"])}
 
     def model_id(self, provider_id: str, model: str) -> str:
         """The exact string a phase launch's CODECOME_MODEL must carry -

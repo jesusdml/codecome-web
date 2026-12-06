@@ -5,8 +5,8 @@
 # Removes CodeCome Web, undoing exactly what install.sh recorded in its manifest.
 #
 #     sudo PREFIX/uninstall.sh            stop and remove the services and the code;
-#                                         KEEPS data, archives, the TLS CA and the users
-#     sudo PREFIX/uninstall.sh --purge    also deletes data, archives (encrypted audits!), the CA,
+#                                         KEEPS the configuration, data, archives, the TLS CA and the users
+#     sudo PREFIX/uninstall.sh --purge    also deletes the configuration, data, archives (encrypted audits!), the CA,
 #                                         the users/groups it created, its group memberships and ACLs
 #     --yes                               do not ask
 #
@@ -42,6 +42,7 @@ if [ "$PURGE" = 1 ] && [ -d "$ARCHIVES" ] && [ -n "$(ls -A "$ARCHIVES" 2>/dev/nu
 fi
 
 echo "== services"
+systemctl stop codecome-opencode-warmup 2>/dev/null || true
 for s in codecome-web codecome-worker codecome-mock; do
   systemctl disable --now "$s" 2>/dev/null || true
   rm -f "/etc/systemd/system/$s.service"
@@ -49,12 +50,12 @@ done
 systemctl daemon-reload
 
 echo "== code"
-rm -rf "$PREFIX/app" "$PREFIX/tools" "$PREFIX/.venv" "$PREFIX/deploy" "$PREFIX/config"
+rm -rf "$PREFIX/app" "$PREFIX/tools" "$PREFIX/.venv" "$PREFIX/deploy"
 rm -f "$PREFIX"/{worker.py,requirements.txt,pyproject.toml,LICENSE,AGPL-LICENSE,NOTICE}
 
 if [ "$PURGE" = 1 ]; then
-  echo "== data, archives, CA"
-  rm -rf "$DATA" "$ARCHIVES" "$TLS_DIR"
+  echo "== configuration, data, archives, CA"
+  rm -rf "$PREFIX/config" "$DATA" "$ARCHIVES" "$TLS_DIR"
   rmdir "$(dirname "$TLS_DIR")" 2>/dev/null || true
   echo "== ACLs added by the installer"
   for e in ${M[ACLS]-}; do
@@ -73,7 +74,7 @@ if [ "$PURGE" = 1 ]; then
   rm -f "$MANIFEST" "$MANIFEST.new" "$PREFIX/uninstall.sh"
   rmdir "$PREFIX" 2>/dev/null || echo "   $PREFIX is not empty: left in place."
 else
-  echo "Kept: $DATA, $ARCHIVES, $TLS_DIR, the users and the manifest (re-installing reuses them)."
+  echo "Kept: $PREFIX/config, $DATA, $ARCHIVES, $TLS_DIR, the users and the manifest (re-installing reuses them)."
 fi
 [ -n "${M[INSTALLED_PKGS]-}" ] && echo "System packages installed back then (not removed): ${M[INSTALLED_PKGS]}"
 echo "Done."

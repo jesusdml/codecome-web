@@ -9,6 +9,8 @@
 set -uo pipefail
 
 die() { printf 'xx %s\n' "$*" >&2; exit 2; }
+NO_WAIT=""
+case "${1-}" in "") ;; --no-wait) NO_WAIT=1 ;; *) die "Unknown option: $1" ;; esac
 [ "$(id -u)" = 0 ] || die "Run as root: sudo $0"
 PREFIX=$(cd "$(dirname "$0")/.." && pwd)
 MANIFEST="$PREFIX/.install-manifest"
@@ -146,6 +148,14 @@ check_mock() {
 
 check_opencode() {  # ends in exec: a Ctrl+C here must reach opencode, not only this subshell
   command -v opencode >/dev/null || { echo "not installed: no phase can run without it"; return 1; }
+  # --no-wait (the installer): the first-time setup it started goes on by itself.
+  local n=20  # on a machine that already had opencode it takes seconds: worth waiting that little
+  while [ -n "$NO_WAIT" ] && [ "$n" -gt 0 ] && systemctl is-active --quiet codecome-opencode-warmup; do sleep 1; n=$((n - 1)); done
+  if [ -n "$NO_WAIT" ] && systemctl is-active --quiet codecome-opencode-warmup; then
+    echo "still being set up in the background (a few minutes, only once)"
+    echo "the first phase waits for it; to see how it ended: sudo $PREFIX/deploy/check.sh"
+    return 2
+  fi
   # The environment of the worker's jobs, not root's.
   exec runuser -u "${M[WORKER_USER]}" -- env -i HOME="${M[WORKER_HOME]}" USER="${M[WORKER_USER]}" LANG=C.UTF-8 TERM=dumb \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

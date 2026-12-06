@@ -366,7 +366,7 @@ def test_delete_profile(tmp_path):
     assert "local" not in pr.base()["profiles"]
     with pytest.raises(ProfileError) as e:
         pr.delete_profile("mock")  # it is the default
-    assert e.value.params.get("reason") == "is_default"
+    assert e.value.code == "profile_active"
     with pytest.raises(ProfileError):
         pr.delete_profile("ghost")
 
