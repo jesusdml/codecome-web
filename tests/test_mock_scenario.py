@@ -117,14 +117,6 @@ def test_phase3_rewrites_the_same_findings_without_changing_status():
     assert all('status: "PENDING"' in writes(b.phase_3)[p] for p in b.FINDING_PATHS)
 
 
-def test_mock_profile_allows_phase2_without_a_sandbox():
-    import json
-    from pathlib import Path
-    cfg = Path(__file__).resolve().parent.parent / "config"
-    prof = json.loads((cfg / "profiles.json" if (cfg / "profiles.json").exists() else cfg / "profiles.example.json").read_text())
-    assert prof["profiles"]["mock"]["env"]["CODECOME_ALLOW_NO_SANDBOX"] == "1"
-
-
 # ---- phase 4: what CodeCome requires of a CONFIRMED finding (tools/findings/checks.py) ----
 BANDS = {"MEDIUM": (4.0, 6.9), "HIGH": (7.0, 8.9), "CRITICAL": (9.0, 10.0)}
 
@@ -215,7 +207,7 @@ def test_phase6_renders_the_report_with_codecomes_own_tool():
 
 def test_every_phase_has_a_distinct_title_and_the_set_is_complete():
     titles = list(b.SCENARIOS)
-    assert len(titles) == 8 and len(set(titles)) == 8  # 1a 1b 1c 2 3 4 5 6
+    assert len(titles) == 9 and len(set(titles)) == 9  # 1a 1b 1c 2 3 4 5 6 and the web's detection rules
     for k in titles:
         assert [x for x in titles if x in k] == [k]
 

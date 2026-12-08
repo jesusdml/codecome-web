@@ -28,7 +28,8 @@ def test_notice_states_copyright_and_the_dual_license():
 def test_every_vendored_file_has_its_license_and_is_in_the_notice():
     notice = (ROOT / "NOTICE").read_text(encoding="utf-8")
     vendor = ROOT / "app/static/vendor"
-    for lic in ("LICENSE-htm.txt", "LICENSE-preact.txt", "fonts/OFL-Inter.txt", "fonts/OFL-JetBrainsMono.txt"):
+    for lic in ("LICENSE-htm.txt", "LICENSE-preact.txt", "LICENSE-qrcode-generator.txt",
+                "fonts/OFL-Inter.txt", "fonts/OFL-JetBrainsMono.txt"):
         assert (vendor / lic).stat().st_size > 500, lic
         assert lic.split("/")[-1] in notice, lic
     shipped = [p.relative_to(vendor).as_posix() for p in vendor.rglob("*") if p.is_file()

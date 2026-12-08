@@ -20,6 +20,7 @@ import os
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,28 @@ def kill(proc: subprocess.Popen) -> None:
             continue
 
 
+# What the worker writes for opencode (app/opencode_cfg.py effective_path; a test keeps both the same). This
+# script runs isolated (-I) and cannot import the app, hence the copy.
+EFFECTIVE = os.path.join(os.path.expanduser("~"), ".codecome-web", "opencode.json")
+
+
+def opencode_env(password: str) -> dict:
+    """The environment of the throw-away server: the worker's generated configuration if it is there and is
+    ours, and nothing from the environment that could replace it."""
+    env = {**os.environ, "OPENCODE_SERVER_PASSWORD": password}
+    for k in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR"):
+        env.pop(k, None)
+    try:
+        st = os.lstat(EFFECTIVE)
+    except OSError:
+        st = None
+    if st and stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid():
+        env["OPENCODE_CONFIG"] = EFFECTIVE
+    else:
+        print("@ no generated configuration yet: opencode starts with CodeCome's own", flush=True)
+    return env
+
+
 def one_session(root: str, timeout: float) -> float:
     """Start `opencode serve` in `root`, create and delete a session. Seconds it took."""
     with socket.socket() as s:
@@ -68,7 +91,7 @@ def one_session(root: str, timeout: float) -> float:
             proc = subprocess.Popen(["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port),
                                      "--log-level", "WARN"], cwd=root, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True,
-                                    env={**os.environ, "OPENCODE_SERVER_PASSWORD": password})
+                                    env=opencode_env(password))
         except OSError as e:
             raise Failed(f"opencode could not be started: {e}") from None
 

@@ -602,6 +602,19 @@ phase_6 = [
     DONE,
 ]
 
+# Not a CodeCome phase: the web's own detection rules (app/detect.py). A made-up answer per finding whose
+# rule looks for the request that phases 4 and 5 left as evidence.
+def detect_for(v):
+    name = "mock_" + v["id"].replace("-", "_").lower()
+    head = json.dumps({"applies": True, "reason": "Mock rule written by the test LLM; not from a real model.",
+                       "samples": ["request.txt", "exploits/poc-request.txt"]})
+    rule = (f'rule {name}\n{{\n  strings:\n    $request = {json.dumps(_request(v).splitlines()[0])}\n'
+            "  condition:\n    $request\n}")
+    return [U(9000), S(3), T(f"```json\n{head}\n```\n```yara\n{rule}\n```", r=200), DONE]
+
+
+DETECT = {v["id"]: detect_for(v) for v in VULNS}
+
 SCENARIOS = {
     "codecome phase 1a: target profile": phase_1a,
     "codecome phase 1b: sandbox bootstrap": phase_1b,
@@ -611,10 +624,12 @@ SCENARIOS = {
     "codecome phase 4: finding validation": phase_4,
     "codecome phase 5: exploit development": phase_5,
     "codecome phase 6: reporting": phase_6,
+    "codecome web: detection rules": DETECT[VULNS[0]["id"]],
 }
 
 
-PER_FINDING = {"codecome phase 4: finding validation": PHASE_4, "codecome phase 5: exploit development": PHASE_5}
+PER_FINDING = {"codecome phase 4: finding validation": PHASE_4, "codecome phase 5: exploit development": PHASE_5,
+               "codecome web: detection rules": DETECT}
 
 
 def build() -> dict:

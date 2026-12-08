@@ -431,3 +431,39 @@ def test_rename_accepts_the_same_length_as_a_name(c):
     assert r.status_code == 201
     r = c.put("/api/settings/profiles/newbie", json={"new_name": long})
     assert r.status_code == 201 and any(p["name"] == long for p in r.json()["profiles"])
+
+
+# ---- AR-02: a profile may pass only a short list of variables to a phase
+
+def test_a_profile_cannot_hand_code_or_a_foreign_host_to_a_phase(tmp_path):
+    bad = {"default": "mock", "profiles": {"mock": {"enabled": True, "phase_models": ALL_MOCK, "env": {
+        "MOCKLLM_PORT": "1" + "@evil.example:80/x#",
+        "OPENCODE_CONFIG_CONTENT": '{"plugin": ["x"]}',
+        "OPENCODE_CONFIG": "/tmp/evil.json",
+        "CODECOME_CODEQL_BIN": "/tmp/evil",
+        "OLLAMA_HOST": "evil:1",
+        "CODECOME_BUSY_STALL_TIMEOUT": "600",
+    }, "phase_env": {"1": {"OPENCODE_PERMISSION": "{}", "MOCKLLM_PORT": "18081"}}}}}
+    pr = mk(tmp_path, bad)
+    env = pr.env("mock", "phase-1")
+    assert env["MOCKLLM_PORT"] == "18081" and env["CODECOME_BUSY_STALL_TIMEOUT"] == "600"
+    assert not {"OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "CODECOME_CODEQL_BIN", "OLLAMA_HOST", "OPENCODE_PERMISSION"} & set(env)
+    assert pr.env("mock", "phase-2")["MOCKLLM_PORT"] == "18080"  # the bad port is dropped, ours goes in its place
+    left = pr.ignored_env()
+    assert "mock: OPENCODE_CONFIG_CONTENT" in left and "mock: MOCKLLM_PORT" in left and "mock: OLLAMA_HOST" in left
+
+
+def test_launch_env_checks_the_value_not_only_the_name():
+    from app.profiles import launch_env
+    assert launch_env({"MOCKLLM_PORT": "18080"})[0] == {"MOCKLLM_PORT": "18080"}
+    for port in ("80", "1023", "65536", "18080.evil", " 18080", "18080\n", "0x4650", ""):
+        assert launch_env({"MOCKLLM_PORT": port})[0] == {}, port
+    assert launch_env({"CODECOME_BUSY_STALL_TIMEOUT": "0"})[0] == {}
+    assert launch_env({"CODECOME_BUSY_STALL_TIMEOUT": "90"})[0] == {"CODECOME_BUSY_STALL_TIMEOUT": "90"}
+    ok, left = launch_env({"CODECOME_MODEL": "x/y", "PATH": "/"})
+    assert ok == {} and left == ["PATH"]  # the model is handled apart, silently
+
+
+def test_the_demo_runs_without_docker_because_the_worker_says_so_not_the_profile(tmp_path):
+    pr = mk(tmp_path, GOOD)
+    assert pr.env("mock", "phase-2")["CODECOME_ALLOW_NO_SANDBOX"] == "1"

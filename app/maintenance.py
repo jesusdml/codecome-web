@@ -58,13 +58,26 @@ def make_discover_handler(api_keys_path: Path, providers):
         prov = next((p for p in providers.admin_view()["providers"] if p["id"] == provider_id), None)
         if prov is None:
             raise MaintError("provider_not_found")
-        env = apikeys.env_for_launch(api_keys_path)
-        key_name = apikeys.provider_key_name(provider_id)
-        api_key = env.get(key_name)
-        from . import discovery
+        from . import discovery, opencode_cfg
+        snap = providers.snapshot()
+        oid = (snap["providers"].get(provider_id) or {}).get("opencode_provider_id") or (
+            "anthropic" if prov["kind"] == "anthropic" else "")
+        entry = {} if prov["kind"] == "anthropic" else \
+            opencode_cfg.build(snap, opencode_cfg.load_local(None, log), log)["provider"].get(oid, {})
+        try:  # the same resolver a phase uses: what lists the models is what will run them
+            plan = apikeys.plan(provider=provider_id, kind=prov["kind"], opencode_id=oid, entry=entry,
+                                has_api_key=bool(snap["providers"].get(provider_id, {}).get("has_api_key")),
+                                stored=apikeys.read_stored(api_keys_path), environ=os.environ,
+                                auth=apikeys.read_auth(apikeys.auth_path()), profile_env={})
+        except apikeys.KeyMissing as e:
+            raise MaintError("discover_key_required" if prov["kind"] == "anthropic" else e.code,
+                             **({} if prov["kind"] == "anthropic" else e.params))
+        ref = apikeys.REF_RE.search(str(entry.get("options", {}).get("apiKey", "")))
+        api_key = plan.env.get("ANTHROPIC_API_KEY" if prov["kind"] == "anthropic" else (ref.group(1) if ref else ""))
+        if not api_key and (plan.auth_entry or {}).get("type") == "api":
+            api_key = plan.auth_entry.get("key")
         try:
             if prov["kind"] == "anthropic":
-                api_key = api_key or env.get("ANTHROPIC_API_KEY")  # the plain SDK env var, same one a launch uses
                 if not api_key:
                     raise MaintError("discover_key_required")
                 models = discovery.list_anthropic_models(api_key)
@@ -99,7 +112,8 @@ def check_update(job: dict, secret, log) -> dict:
 
 
 def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None, usage=None,
-                  api_keys_path: Path | None = None, providers=None, ledger=None) -> dict:
+                  api_keys_path: Path | None = None, providers=None, ledger=None,
+                  profiles=None, opencode_config: Path | None = None) -> dict:
     """`store` = archive directory, `db` = JobDB, `usage(job_ids)` = (USD, models, tokens) from the
     ledger. `ledger`, if given, lets archive/rescue bundle and replay the raw per-step rows too."""
     root, data = Path(root), Path(data)
@@ -157,7 +171,11 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
     if store is not None and db is not None:
         from .archive import make_archive_handler, make_rescue_handler
         handlers["archive"] = make_archive_handler(root, data, store, db, usage, ledger)
-        handlers["rescue"] = make_rescue_handler(root, store, db, ledger, data)
+        def keys():  # what this worker knows to be a key, now (AR-04)
+            from . import redact
+            stored = apikeys.read_stored(api_keys_path) if api_keys_path else {}
+            return redact.Redactor(apikeys.known_secrets(stored, os.environ, apikeys.read_auth(apikeys.auth_path())))
+        handlers["rescue"] = make_rescue_handler(root, store, db, ledger, data, keys)
     if db is not None:
         from .archive import make_reset_handler
         handlers["reset"] = make_reset_handler(root, db, data)
@@ -169,4 +187,7 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
         handlers["delete_api_key"] = make_delete_key_handler(api_keys_path)
         if providers is not None:
             handlers["discover_models"] = make_discover_handler(api_keys_path, providers)
+    if db is not None and profiles is not None:
+        from .detect import make_detect_handler
+        handlers["detect"] = make_detect_handler(root, data, db, profiles, api_keys_path, ledger, opencode_config)
     return handlers

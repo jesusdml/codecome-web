@@ -10,6 +10,7 @@ import { PageHero } from "/static/js/components/PageHero.js";
 import { Markdown } from "/static/js/views/Report.js";
 import { CastPlayer } from "/static/js/components/CastPlayer.js";
 import { CastFrames } from "/static/js/components/CastFrames.js";
+import { Detections } from "/static/js/components/Detections.js";
 
 // Read-only views: phases (also 4 and 5) are launched only from the Journey.
 let current = "ALL"; // remembered when coming back from a finding; "ALL" = no filter
@@ -75,5 +76,6 @@ export function Finding({ id }) {
       ? html`<details class="small"><summary>${t("cast.gif")}</summary><figure class="rec"><img src=${`/api/findings/${f.id}/recording.gif`} alt=${t("report.recording", { id: f.id })} loading="lazy" /></figure></details>`
       : html`<figure class="rec"><img src=${`/api/findings/${f.id}/recording.gif`} alt=${t("report.recording", { id: f.id })} loading="lazy" />
       <figcaption>${t("report.recording", { id: f.id })}</figcaption></figure>`)}
+    <${Detections} key=${f.id} id=${f.id} />
     ${f.tree ? html`<${Markdown} tree=${f.tree} />` : html`<pre>${f.body}</pre>`}`;
 }

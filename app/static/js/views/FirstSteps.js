@@ -52,7 +52,7 @@ export function FirstSteps() {
         <li>${t("first.s2.local")}</li>
         <li>${t("first.s2.anthropic")}</li>
       </ul>
-      <p>${t("first.s2.p2")} <a href="#/settings">${t("tab.settings")}</a>.</p>
+      <p>${t("first.s2.p2")} <a href="#/settings/models">${t("tab.settings")}</a>.</p>
     </${Step}>
 
     <${Step} n="3" title=${t("first.s3.title")}>

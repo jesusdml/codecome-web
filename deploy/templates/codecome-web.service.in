@@ -30,6 +30,8 @@ PrivateTmp=true
 ProtectHome=@PROTECT_HOME@
 ProtectSystem=strict
 ReadWritePaths=@DATA@ @PREFIX@/config
+# AR-02: the worker's home (where it writes what opencode reads) is out of the web's sight altogether.
+InaccessiblePaths=-@WEB_HIDDEN@
 
 [Install]
 WantedBy=multi-user.target

@@ -262,20 +262,12 @@ else
   fi
 fi
 
-# Seen for real (2026-11-29): a CodeCome checkout is normally managed by a human admin account
-# (git pull, etc.), group-writable so they and collaborators can push updates - but the web
-# process refuses to trust a group/world-writable gate-check.py (CC-0001 defence in depth: the
-# worker, which runs the audited job code, must not be able to plant/swap it). Fix it here, once,
-# instead of letting every launch fail with a silent "gate check unavailable" after install.
-# WORKER_USER is not decided yet at this point, so this first pass only covers gate-check.py; the
-# codecome.yml half of the same script runs again later, once WORKER_USER is known.
-bash "$SRC/tools/fix-codecome-perms.sh" "$CODECOME" || true
-
 # ---------------------------------------------------------------- 2. where we go (and upgrade?)
 step "2/9 Where CodeCome Web goes"
 ask PREFIX "Install CodeCome Web in" "${UNIT_PREFIX:-/opt/codecome-web}"
 PREFIX=${PREFIX%/}; safe_path "$PREFIX"
 MANIFEST="$PREFIX/.install-manifest"
+OPENCODE_LOCAL_DIR=/etc/codecome-web   # root's: the administrator's own opencode providers (AR-02)
 if [ -f "$MANIFEST" ]; then
   say "An existing installation was found: it will be UPGRADED with its previous answers."
   while IFS='=' read -r k v; do
@@ -424,24 +416,35 @@ install -o root -g root -m 0644 "$SRC/worker.py" "$SRC/requirements.txt" "$SRC/p
   "$SRC/LICENSE" "$SRC/AGPL-LICENSE" "$SRC/NOTICE" "$PREFIX/"
 install -o root -g root -m 0755 "$SRC/deploy/tls-setup.sh" "$PREFIX/deploy/tls-setup.sh"
 install -o root -g root -m 0755 "$SRC/deploy/check.sh" "$PREFIX/deploy/check.sh"
+install -o root -g root -m 0755 "$SRC/deploy/migrate-opencode-cfg.py" "$PREFIX/deploy/migrate-opencode-cfg.py"
 install -o root -g root -m 0755 "$SRC/uninstall.sh" "$PREFIX/uninstall.sh"
 rsync -a --delete "$SRC/deploy/templates" "$PREFIX/deploy/"
 [ -e "$PREFIX/config/profiles.json" ] || install -m 0644 "$SRC/config/profiles.example.json" "$PREFIX/config/profiles.json"
 [ -e "$PREFIX/config/providers.json" ] || install -m 0644 "$SRC/config/providers.example.json" "$PREFIX/config/providers.json"
-[ -e "$PREFIX/config/opencode.json" ] || install -m 0664 "$SRC/config/opencode.example.json" "$PREFIX/config/opencode.json"
 install -m 0644 "$SRC/config/prices.json" "$PREFIX/config/prices.json"   # ours: refreshed on upgrade
 [ -d "$SRC/config/mock" ] && rsync -a "$SRC/config/mock" "$PREFIX/config/"
 chown -R root:root "$PREFIX/app" "$PREFIX/tools"; chmod -R go-w "$PREFIX/app" "$PREFIX/tools"
 chown -R root:"$GROUP" "$PREFIX/config"
-chmod 0664 "$PREFIX/config/profiles.json" "$PREFIX/config/providers.json" "$PREFIX/config/opencode.json"
+chmod 0664 "$PREFIX/config/profiles.json" "$PREFIX/config/providers.json"
 chmod 0644 "$PREFIX/config/prices.json"   # ours, refreshed on upgrade: not writable by the services
 [ -x "$PREFIX/.venv/bin/python" ] || python3 -m venv "$PREFIX/.venv"
 "$PREFIX/.venv/bin/pip" install -q --disable-pip-version-check -r "$PREFIX/requirements.txt"
+# AR-02: the file opencode reads is written by the worker from providers.json (the web only writes data).
+# The administrator's own provider entries live in a file only root writes; an old config/opencode.json
+# (which the web used to write) is carried over once, then kept aside, root-only.
+install -d -o root -g root -m 0755 "$OPENCODE_LOCAL_DIR"
+python3 "$PREFIX/deploy/migrate-opencode-cfg.py" --config "$PREFIX/config" --local "$OPENCODE_LOCAL_DIR/opencode.local.json" \
+  --backup-dir "$OPENCODE_LOCAL_DIR" || warn "The opencode.json migration did not finish: see above (nothing was lost)."
 # Data: web and worker share it through GROUP (setgid keeps the group on new files).
 install -d -o "$WEB_USER" -g "$GROUP" -m 2770 "$DATA" "$DATA/logs" "$DATA/secrets" "$DATA/uploads"
 install -d -o "$WORKER_USER" -g "$GROUP" -m 2750 "$ARCHIVES"
 [ -e "$WORKER_HOME/worker.env" ] || install -o "$WORKER_USER" -g "$(id -gn "$WORKER_USER")" -m 0600 /dev/null "$WORKER_HOME/worker.env"
 say "code in $PREFIX, data in $DATA, archives in $ARCHIVES"
+
+# The file opencode reads must exist before anything starts it (the warm-up below, the first phase).
+as_user "$WORKER_USER" env HOME="$WORKER_HOME" CODECOME_PROFILES="$PREFIX/config/profiles.json" CODECOME_DATA="$DATA" \
+  "$PREFIX/.venv/bin/python" "$PREFIX/worker.py" --write-opencode-config \
+  || warn "Could not write opencode's configuration now: the worker will do it when it starts."
 
 # opencode's first start takes minutes: it runs on its own from here, while the rest goes on, and
 # carries on after this installer ends. Whatever needs opencode meanwhile waits for it (a lock).
@@ -451,7 +454,7 @@ if command -v opencode >/dev/null; then
   if systemd-run --quiet --unit=codecome-opencode-warmup --uid="$WORKER_USER" \
        --setenv=HOME="$WORKER_HOME" --setenv=USER="$WORKER_USER" --setenv=LANG=C.UTF-8 --setenv=TERM=dumb \
        --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-       --setenv=OPENCODE_CONFIG="$PREFIX/config/opencode.json" --setenv=OPENCODE_ENABLE_EXA=1 --setenv=MOCKLLM_PORT=18080 \
+       --setenv=OPENCODE_ENABLE_EXA=1 --setenv=MOCKLLM_PORT=18080 \
        "$PREFIX/.venv/bin/python" -I "$PREFIX/tools/opencode_warmup.py" "$CODECOME"; then
     say "opencode's first-time setup started in the background"
   else
@@ -490,15 +493,17 @@ USERS_FILE="$DATA/users.json"
 if [ -n "${OPT[ADMIN]-}" ] || [ ! -s "$USERS_FILE" ]; then
   ask ADMIN "Name of the first admin web user" "${SUDO_USER:-admin}"
   [[ "$ADMIN" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || die "Admin name: letters, digits, _ . - only."
+  # A new users file starts with its first administrator marked in it; an existing one is not re-rolled.
+  ROLE=(); [ -s "$USERS_FILE" ] || ROLE=(--admin)
   if [ -n "${OPT[ADMIN_PW_FILE]-}" ]; then
     [ -r "${OPT[ADMIN_PW_FILE]}" ] || die "Cannot read ${OPT[ADMIN_PW_FILE]}"
     as_user "$WEB_USER" env CODECOME_USERS="$USERS_FILE" "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" \
-      --password-stdin "$ADMIN" < "${OPT[ADMIN_PW_FILE]}"
+      ${ROLE[@]+"${ROLE[@]}"} --password-stdin "$ADMIN" < "${OPT[ADMIN_PW_FILE]}"
   elif [ "$YES" = 1 ]; then
-    as_user "$WEB_USER" env CODECOME_USERS="$USERS_FILE" "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" --password-stdin "$ADMIN"
+    as_user "$WEB_USER" env CODECOME_USERS="$USERS_FILE" "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" ${ROLE[@]+"${ROLE[@]}"} --password-stdin "$ADMIN"
   else
     say "Password for $ADMIN (at least 12 characters; not shown while typing):"
-    as_user "$WEB_USER" env CODECOME_USERS="$USERS_FILE" "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" "$ADMIN" </dev/tty
+    as_user "$WEB_USER" env CODECOME_USERS="$USERS_FILE" "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" ${ROLE[@]+"${ROLE[@]}"} "$ADMIN" </dev/tty
   fi
   case ",$ADMINS," in *",$ADMIN,"*) ;; *) ADMINS=${ADMINS:+$ADMINS,}$ADMIN ;; esac
 fi
@@ -511,12 +516,18 @@ if [ "$PROTECT" = read-only ]; then  # only what the worker writes; ProtectSyste
   WORKER_RW="ReadWritePaths=$CODECOME $DATA $ARCHIVES $WORKER_HOME"
   say "Some paths are under /home: /home is read-only for the services except those paths."
 fi
+# AR-02: the web does not see the worker's home. If something it must read lives inside it, only the
+# folder with what opencode reads is hidden (hiding the whole home would hide that too).
+WEB_HIDDEN=$WORKER_HOME
+for p in "$PREFIX" "$DATA" "$ARCHIVES" "$CODECOME"; do
+  case "$p/" in "${WORKER_HOME%/}"/*) WEB_HIDDEN=${WORKER_HOME%/}/.codecome-web ;; esac
+done
 render() {  # render TEMPLATE OUT
   sed -e "s|@WEB_USER@|$WEB_USER|g" -e "s|@WORKER_USER@|$WORKER_USER|g" -e "s|@GROUP@|$GROUP|g" \
       -e "s|@PREFIX@|$PREFIX|g" -e "s|@DATA@|$DATA|g" -e "s|@ARCHIVES@|$ARCHIVES|g" -e "s|@CODECOME@|$CODECOME|g" \
       -e "s|@HOST@|$HOST|g" -e "s|@PORT@|$PORT|g" -e "s|@TLS_DIR@|$TLS_DIR|g" -e "s|@ADMINS@|$ADMINS|g" \
       -e "s|@WEB_GROUP@|$WEB_PRIMARY|g" -e "s|@WORKER_GROUP@|$(id -gn "$WORKER_USER")|g" \
-      -e "s|@WORKER_HOME@|$WORKER_HOME|g" -e "s|@PROTECT_HOME@|$PROTECT|g" -e "s|@WORKER_RW@|$WORKER_RW|g" "$1" > "$2"
+      -e "s|@WORKER_HOME@|$WORKER_HOME|g" -e "s|@WEB_HIDDEN@|$WEB_HIDDEN|g" -e "s|@PROTECT_HOME@|$PROTECT|g" -e "s|@WORKER_RW@|$WORKER_RW|g" "$1" > "$2"
   ! grep -q '@[A-Z_]*@' "$2" || die "Unfilled placeholder in $2"
   chmod 0644 "$2"
 }
@@ -571,7 +582,8 @@ say "  SHA-256 $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha256 
 say "  SHA-1   $(openssl x509 -in "$TLS_DIR/ca.crt" -noout -fingerprint -sha1 | cut -d= -f2)"
 say ""
 say "To audit with a real model, add an API key or a local model: set them in the web (Settings -> Providers); they are write-only and need no restart."
-say "More web users: sudo -u $WEB_USER env CODECOME_USERS=$USERS_FILE $PREFIX/.venv/bin/python $PREFIX/tools/adduser.py NAME"
+say "More web users, and two-step sign-in: in the web (Settings -> Users / My account)."
+say "From the console (rescue): sudo -u $WEB_USER env CODECOME_USERS=$USERS_FILE $PREFIX/.venv/bin/python $PREFIX/tools/adduser.py NAME"
 say "Uninstall: sudo $PREFIX/uninstall.sh   (keeps configuration, data, archives and users unless --purge)"
 say "Check this installation again at any time: sudo $PREFIX/deploy/check.sh"
 [ "$CHECK_FAILED" = 0 ] || die "Installed, but the check above found problems: fix them before the first audit."

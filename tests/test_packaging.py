@@ -61,7 +61,7 @@ def test_readme_links_and_commands_exist():
         assert path in codecome_own or list(ROOT.glob(path)), path
     for opt in re.findall(r"`(--[a-z-]+)`", text):                 # options the README promises
         assert opt in (ROOT / "install.sh").read_text() + (ROOT / "uninstall.sh").read_text() \
-            + (ROOT / "deploy/tls-setup.sh").read_text(), opt
+            + (ROOT / "deploy/tls-setup.sh").read_text() + (ROOT / "tools/adduser.py").read_text(), opt
 
 
 def test_release_allowlist_keeps_private_files_out():

@@ -64,7 +64,7 @@ def test_rendered_units_keep_the_hardening():
     values = {"WEB_USER": "ccweb", "WORKER_USER": "ccwork", "GROUP": "cc", "WEB_GROUP": "ccweb", "WORKER_GROUP": "ccwork",
               "PREFIX": "/opt/ccw", "DATA": "/opt/ccw/data", "ARCHIVES": "/opt/cca", "CODECOME": "/opt/CodeCome",
               "HOST": "10.0.0.5", "PORT": "8100", "TLS_DIR": "/etc/codecome-web/tls", "ADMINS": "admin",
-              "WORKER_HOME": "/var/lib/ccwork", "PROTECT_HOME": "true", "WORKER_RW": ""}
+              "WORKER_HOME": "/var/lib/ccwork", "WEB_HIDDEN": "/var/lib/ccwork", "PROTECT_HOME": "true", "WORKER_RW": ""}
     units = {}
     for t in TEMPLATES:
         text = re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], t.read_text())
@@ -121,11 +121,18 @@ def test_fresh_install_can_run_the_mock_and_save_settings():
     # because (1) CodeCome's own opencode.json has no "test" provider in that version, (2) nothing
     # started the mock model server, (3) the worker never pointed opencode at our config; and the
     # config dir was root-only, so Settings could not save. All four are fixed in the installer.
-    import json
-    seed = json.loads((ROOT / "config/opencode.example.json").read_text())
+    from app import opencode_cfg  # the mock's entry is in code now: the web cannot edit it (AR-02)
+    seed = opencode_cfg.BASE
     assert seed["provider"]["test"]["models"]["mockmodel"] == {}
     assert "MOCKLLM_PORT" in seed["provider"]["test"]["options"]["baseURL"]
-    assert "OPENCODE_CONFIG=@PREFIX@/config/opencode.json" in (ROOT / "deploy/templates/codecome-worker.service.in").read_text()
+    # AR-02: no unit points opencode at a file the web can write; the worker sets it per job itself
+    # The static units and apply.sh are the maintainer's own deployment: not in the public export.
+    own = [u for u in ("deploy/codecome-worker.service",) if (ROOT / u).exists()]
+    for unit in ("deploy/templates/codecome-worker.service.in", *own):
+        assert "OPENCODE_CONFIG" not in "".join(l for l in (ROOT / unit).read_text().splitlines(True) if not l.startswith("#")), unit
+    assert "InaccessiblePaths=-@WEB_HIDDEN@" in (ROOT / "deploy/templates/codecome-web.service.in").read_text()
+    if (ROOT / "deploy/codecome-web.service").exists():
+        assert "InaccessiblePaths=-/var/lib/codecome" in (ROOT / "deploy/codecome-web.service").read_text()
     mock = (ROOT / "deploy/templates/codecome-mock.service.in").read_text()
     assert "--host 127.0.0.1" in mock and "--port 18080" in mock
     inst = (ROOT / "install.sh").read_text()
@@ -201,3 +208,36 @@ def test_uninstall_keeps_the_configuration_unless_purged(tmp_path, purge):
     assert r.returncode == 0, r.stdout + r.stderr
     assert not (prefix / "app").exists()
     assert (prefix / "config" / "providers.json").exists() is not purge
+
+
+def test_the_installer_no_longer_seeds_or_exposes_the_opencode_file():
+    inst = (ROOT / "install.sh").read_text()
+    assert "opencode.example.json" not in inst and 'config/opencode.json"' not in inst.replace("migrate", "")
+    assert "migrate-opencode-cfg.py" in inst and "--write-opencode-config" in inst
+    assert "OPENCODE_CONFIG=" not in inst
+    if (ROOT / "deploy/apply.sh").exists():
+        assert "migrate-opencode-cfg.py" in (ROOT / "deploy/apply.sh").read_text()
+    assert "OPENCODE_CONFIG=" not in (ROOT / "deploy/check.sh").read_text()
+
+
+def test_ar03_no_permission_is_changed_for_a_gate_the_web_no_longer_runs(tmp_path):
+    calls = [l for l in (ROOT / "install.sh").read_text().splitlines() if "fix-codecome-perms.sh" in l and not l.lstrip().startswith("#")]
+    assert len(calls) == 1 and "$WORKER_USER" in calls[0]
+    (tmp_path / "tools").mkdir()
+    gate = tmp_path / "tools" / "gate-check.py"
+    gate.write_text("")
+    gate.chmod(0o664)
+    subprocess.run(["bash", str(ROOT / "tools/fix-codecome-perms.sh"), str(tmp_path), "nobody"], check=True, capture_output=True)
+    assert gate.stat().st_mode & 0o777 == 0o664
+    assert "codecome_gates.sha256" in (ROOT / "deploy/check.sh").read_text()
+
+
+@pytest.mark.parametrize("codecome, hidden", [("/opt/CodeCome", "/srv/me"),
+                                              ("/srv/me/CodeCome", "/srv/me/.codecome-web"),
+                                              ("/srv/me2/CodeCome", "/srv/me")])
+def test_the_web_is_never_blinded_by_hiding_the_workers_home(codecome, hidden):
+    script = (ROOT / "install.sh").read_text()
+    block = script[script.index("WEB_HIDDEN=$WORKER_HOME"):script.index("render() {  # render TEMPLATE OUT")]
+    head = f"WORKER_HOME=/srv/me PREFIX=/opt/w DATA=/opt/w/data ARCHIVES=/opt/a CODECOME={codecome}\n"
+    out = subprocess.run(["bash", "-euc", head + block + 'echo "$WEB_HIDDEN"'], capture_output=True, text=True)
+    assert out.stdout.strip() == hidden, out.stderr

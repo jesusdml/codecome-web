@@ -52,6 +52,7 @@ export function PhaseEndNotice({ p, title, nextTitle, isLast }) {
       ` : html`
         <b>${t("notice.problem_title", { title })}</b>
         <div class="small">${cancelled ? t("notice.cancelled") : errText(detail.error)}</div>
+        ${p.status === "done" && html`<div class="small">${t("notice.still_done")}</div>`}
         ${!cancelled && detail.error && has("error." + detail.error.code + ".hint")
           && html`<div class="small mut">${t("error." + detail.error.code + ".hint")}</div>`}
         ${!cancelled && detail.error && detail.error.code === "model_blocked"

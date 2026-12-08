@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from app import apikeys
-from app.profiles import ANTHROPIC_KEY_FROM, Profiles
+from app import apikeys, opencode_cfg
+from app.profiles import Profiles
 from app.providers import Providers
 from tools import mock_llm
 
@@ -24,7 +24,9 @@ def pr(tmp_path):
 
 
 def oc(tmp_path):
-    return json.loads((tmp_path / "opencode.json").read_text())["provider"]
+    """What the worker would write for opencode (AR-02: the web writes none of it)."""
+    return opencode_cfg.build(Providers(tmp_path / "providers.json").snapshot(),
+                              opencode_cfg.load_local(tmp_path / "opencode.local.json", log=lambda m: None))["provider"]
 
 
 def lab(pr, url="http://gpu.test:11434/v1", **kw):
@@ -43,10 +45,13 @@ def test_a_model_added_in_settings_is_listed_for_opencode(pr, tmp_path):
     assert oc(tmp_path)[pid]["models"] == {}
 
 
-def test_a_hand_written_entry_is_added_to_but_never_taken_from(pr, tmp_path):
-    (tmp_path / "opencode.json").write_text(json.dumps({"provider": {"mine": {
+def test_a_hand_written_entry_is_added_to_but_never_taken_from(pr, tmp_path, monkeypatch):
+    local = tmp_path / "opencode.local.json"  # the administrator's own entries
+    local.write_text(json.dumps({"provider": {"mine": {
         "options": {"baseURL": "http://gpu.test:11434/v1", "timeout": 5},
         "models": {"tuned": {"limit": {"context": 111111, "output": 7}}}}}}))
+    local.chmod(0o644)
+    monkeypatch.setenv("CODECOME_OPENCODE_LOCAL", str(local))
     assert lab(pr) == "mine"
     pr.set_model("Lab", "tuned")
     pr.set_model("Lab", "new")
@@ -58,14 +63,14 @@ def test_a_hand_written_entry_is_added_to_but_never_taken_from(pr, tmp_path):
 
 
 def test_an_installation_without_them_is_repaired(pr, tmp_path):
-    pid = lab(pr)
-    pr.set_model("Lab", "a")
-    pr.set_model("Lab", "b")
-    d = json.loads((tmp_path / "opencode.json").read_text())
-    d["provider"][pid]["models"] = {}  # what 1.2.2 left
-    (tmp_path / "opencode.json").write_text(json.dumps(d))
-    assert pr.sync_opencode() == [f"{pid}/a", f"{pid}/b"]
-    assert pr.sync_opencode() == []
+    f = tmp_path / "providers.json"  # what an older version left: models, an address, but no id in opencode's file
+    f.write_text(json.dumps({"providers": {"Lab": {
+        "kind": "local", "label": "Lab", "base_url": "http://gpu.test:11434/v1", "has_api_key": False,
+        "models": {"a": {"label": "a", "enabled": True}, "b": {"label": "b", "enabled": True}}}}}))
+    assert pr.normalize_ids() == ["providers.json: opencode ids assigned"]
+    assert pr.normalize_ids() == []
+    pid = next(p["opencode_provider_id"] for p in pr.admin_view()["providers"] if p["id"] == "Lab")
+    assert set(oc(tmp_path)[pid]["models"]) == {"a", "b"}
 
 
 def test_editing_a_provider_reaches_opencode_and_keeps_the_rest(pr, tmp_path):
@@ -92,17 +97,12 @@ def test_the_web_key_of_the_chosen_anthropic_provider_reaches_opencode(pr, tmp_p
     pr.set_model("Team A", "claude-x")
     profiles = Profiles(tmp_path / "profiles.json", providers=pr)
     profiles.write_profile("p", phase_models={k: "Team A/claude-x" for k in "123456"})
-    env = profiles.env("p", "phase-1")
-    assert env[ANTHROPIC_KEY_FROM] == "CCW_TEAM_A_API_KEY"
-    launch = {**env, "CCW_TEAM_A_API_KEY": "web", "ANTHROPIC_API_KEY": "from-worker-env"}
-    apikeys.for_model(launch, launch.pop(ANTHROPIC_KEY_FROM))
-    assert launch["ANTHROPIC_API_KEY"] == "web"
-    untouched = {"CODECOME_MODEL": "anthropic/claude-x", "ANTHROPIC_API_KEY": "from-worker-env"}
-    apikeys.for_model(untouched, None)
-    assert untouched["ANTHROPIC_API_KEY"] == "from-worker-env"
-    other = {"CODECOME_MODEL": "ccw-lab/m", "CCW_ANTHROPIC_API_KEY": "web"}
-    apikeys.for_model(other, None)
-    assert "ANTHROPIC_API_KEY" not in other
+    pick = profiles.pick("p", "phase-1")
+    assert (pick.provider, pick.kind, pick.opencode_id, pick.has_api_key) == ("Team A", "anthropic", "anthropic", True)
+    plan = apikeys.plan(provider=pick.provider, kind=pick.kind, opencode_id=pick.opencode_id, entry={},
+                        has_api_key=pick.has_api_key, stored={"CCW_TEAM_A_API_KEY": "web"},
+                        environ={"ANTHROPIC_API_KEY": "from-worker-env"}, auth={}, profile_env=pick.env)
+    assert plan.env == {"ANTHROPIC_API_KEY": "web"} and plan.source == "settings" and plan.anthropic_ref
 
 
 @pytest.mark.skipif(not shutil.which("opencode"), reason="opencode is not on PATH")
@@ -114,8 +114,10 @@ def test_real_opencode_runs_a_model_added_only_from_settings(pr, tmp_path):
         pr.set_model("Lab", "bugfinder:32k")
         for d in ("home", "empty"):
             (tmp_path / d).mkdir()
+        cfg = tmp_path / "generated" / "opencode.json"  # written the way the worker writes it
+        opencode_cfg.write_effective(cfg, opencode_cfg.build(pr.snapshot(), {"provider": {}}))
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin:" + str(Path(shutil.which("opencode")).parent),
-               "HOME": str(tmp_path / "home"), "OPENCODE_CONFIG": str(tmp_path / "opencode.json"),
+               "HOME": str(tmp_path / "home"), "OPENCODE_CONFIG": str(cfg),
                "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
         r = subprocess.run(["opencode", "run", "--pure", "--format", "json", "--model", f"{pid}/bugfinder:32k",
                             "--title", "t", "hello"], cwd=tmp_path / "empty", env=env, stdin=subprocess.DEVNULL,
@@ -152,7 +154,7 @@ def test_entries_shared_by_an_older_version_are_separated_at_start(pr, tmp_path)
     data = json.loads((tmp_path / "providers.json").read_text())
     data["providers"]["Two"]["opencode_provider_id"] = data["providers"]["One"]["opencode_provider_id"]
     (tmp_path / "providers.json").write_text(json.dumps(data))
-    pr.sync_opencode()
+    pr.normalize_ids()
     got = {p["id"]: p["opencode_provider_id"] for p in pr.admin_view()["providers"] if p["kind"] == "local"}
     assert got["One"] != got["Two"]
     assert {k: oc(tmp_path)[v]["options"]["baseURL"] for k, v in got.items()} == {

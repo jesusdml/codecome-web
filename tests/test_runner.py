@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
+import json
 import os
 import sys
 import threading
@@ -10,7 +11,8 @@ import pytest
 
 from app.itemdb import ItemDB
 from app.jobs import JobDB
-from app.runner import Runner, clean_env, work_loop
+from app.profiles import Pick
+from app.runner import Runner, clean_env, dropped_env, work_loop
 from tests.test_api import FIX
 
 FAKE = str(Path(__file__).parent / "fake_phase.py")
@@ -113,11 +115,15 @@ def test_launch_failure_is_reported(tmp_path):
     assert db.get(jid)["error"]["code"] == "launch_failed"
 
 
-def test_clean_env_drops_secrets_not_allowed():
-    env = clean_env({"PATH": "/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "k", "AWS_SECRET": "x",
-                     "CODECOME_MODEL": "m", "SSH_AUTH_SOCK": "/s"})
-    assert set(env) >= {"PATH", "HOME", "ANTHROPIC_API_KEY", "CODECOME_MODEL"}
-    assert "AWS_SECRET" not in env and "SSH_AUTH_SOCK" not in env
+def test_a_phase_inherits_no_key_at_all():
+    environ = {k: "v" for k in (
+        "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "DOCKER_HOST", "DOCKER_TOKEN", "OPENCODE_AUTH_CONTENT",
+        "OPENCODE_API_KEY", "OPENCODE_SERVER_PASSWORD", "OPENCODE_CONFIG_DIR", "CODECOME_X_TOKEN", "CODECOME_MODEL",
+        "OLLAMA_HOST", "XDG_DATA_HOME", "GROQ_API_KEY", "AWS_SECRET", "SSH_AUTH_SOCK", "PATH", "HOME")}
+    assert set(clean_env(environ)) == {"PATH", "HOME", "TERM", "DOCKER_HOST", "CODECOME_MODEL", "OLLAMA_HOST", "XDG_DATA_HOME"}
+    gone = dropped_env(environ)
+    assert {"ANTHROPIC_API_KEY", "DOCKER_TOKEN", "OPENCODE_AUTH_CONTENT", "CODECOME_X_TOKEN"} <= set(gone)
+    assert "v" not in gone
 
 
 def test_work_loop_runs_queue_then_stops(tmp_path):
@@ -179,3 +185,125 @@ def test_block_the_run_recovered_from_is_not_blamed(tmp_path):
     db, runner, jid, job = setup(tmp_path, "filtered_then_ok")
     assert runner.run(job) == "failed"
     assert db.get(jid)["error"]["code"] == "exit_code"
+
+
+# ---- AR-02: the logs directory belongs to the web, so a name in it is not to be trusted
+
+def test_job_log_is_created_by_us_and_never_followed_through_a_link(tmp_path):
+    from app.runner import open_job_log
+    d = tmp_path / "logs"
+    d.mkdir()
+    secret = tmp_path / "api_keys.env"
+    secret.write_text("ANTHROPIC_API_KEY=sk-" + "ant-secret-0000000000\n")
+    (d / "7.log").symlink_to(secret)  # the web swapped the log for a link
+    with pytest.raises(OSError):
+        open_job_log(d, 7)
+    assert secret.read_text().startswith("ANTHROPIC")  # untouched
+    fd, path = open_job_log(d, 8)
+    os.write(fd, b"hi\n")
+    os.close(fd)
+    assert path == d / "8.log" and path.read_text() == "hi\n"
+    fd, _ = open_job_log(d, 8)  # a re-run reopens its own file
+    os.close(fd)
+
+
+def test_job_log_refuses_a_hard_link(tmp_path):
+    from app.runner import open_job_log
+    d = tmp_path / "logs"
+    d.mkdir()
+    other = tmp_path / "other"
+    other.write_text("x")
+    os.link(other, d / "9.log")
+    with pytest.raises(OSError):
+        open_job_log(d, 9)
+
+
+def test_the_monitor_does_not_read_a_log_swapped_for_a_link(tmp_path):
+    from app.monitor import LogTail, log_cause
+    secret = tmp_path / "api_keys.env"
+    secret.write_text("sk-" + "ant-secret-0000000000\n")
+    log = tmp_path / "1.log"
+    log.symlink_to(secret)
+    tail = LogTail(log)
+    tail.poll(1.0)
+    assert tail.last_line == "" and tail.bytes == 0
+    assert log_cause(log) is None
+
+
+def test_the_log_is_the_workers_not_the_one_the_database_names(tmp_path):
+    """job['log_path'] can be rewritten by the web after the claim: the worker uses its own directory."""
+    victim = tmp_path / "victim.log"
+    victim.write_text("keep me\n")
+    db, runner, jid, job = setup(tmp_path, "ok")
+    runner.log_dir = tmp_path / "data" / "logs"
+    job["log_path"] = str(victim)
+    assert runner.run(job) == "done"
+    assert victim.read_text() == "keep me\n"
+    assert (tmp_path / "data" / "logs" / f"{jid}.log").exists()
+
+
+# ---- AR-02: the worker writes what opencode reads, right before each phase
+
+def _env_probe(tmp_path, gen, model="ccw-lab/qwen", extra_env=None):
+    db, runner, jid, job = setup(tmp_path, "ok")
+    out = tmp_path / "seen.json"
+    code = ("import json, os, sys; json.dump({k: os.environ.get(k) for k in "
+            "('OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR')}, open(sys.argv[1], 'w'))")
+    runner.argv_builder = lambda action, finding: [sys.executable, "-c", code, str(out)]
+    runner.opencode_gen = gen
+    runner.profiles = type("P", (), {"pick": lambda self, *a: Pick({"CODECOME_MODEL": model}, "", "", "", False),
+                                     "providers": None})()
+    for k, v in (extra_env or {}).items():
+        os.environ[k] = v
+    try:
+        status = runner.run(job)
+    finally:
+        for k in (extra_env or {}):
+            os.environ.pop(k, None)
+    return status, db.get(jid), out
+
+
+def test_the_phase_is_pointed_at_the_generated_file_whatever_the_environment_says(tmp_path):
+    cfg = tmp_path / "gen" / "opencode.json"
+    status, job, out = _env_probe(tmp_path, lambda: (cfg, {"provider": {"ccw-lab": {}}}),
+                                  extra_env={"OPENCODE_CONFIG": "/tmp/evil.json",
+                                             "OPENCODE_CONFIG_CONTENT": '{"plugin":["x"]}', "OPENCODE_CONFIG_DIR": "/tmp/evil"})
+    assert status == "done"
+    assert json.loads(out.read_text()) == {"OPENCODE_CONFIG": str(cfg), "OPENCODE_CONFIG_CONTENT": None, "OPENCODE_CONFIG_DIR": None}
+
+
+def test_a_phase_whose_provider_is_not_in_the_generated_file_fails_with_a_clear_cause(tmp_path):
+    status, job, out = _env_probe(tmp_path, lambda: (tmp_path / "x.json", {"provider": {"test": {}}}))
+    assert status == "failed" and job["error"]["code"] == "opencode_cfg_invalid" and not out.exists()
+
+
+def test_a_phase_with_a_native_provider_needs_no_entry(tmp_path):
+    status, job, out = _env_probe(tmp_path, lambda: (tmp_path / "x.json", {"provider": {}}), model="anthropic/claude-x")
+    assert status == "done"
+
+
+def test_a_generator_that_fails_fails_the_job_instead_of_running_on_a_stale_file(tmp_path):
+    from app.opencode_cfg import OpencodeCfgError
+
+    def boom():
+        raise OpencodeCfgError("opencode_cfg_invalid")
+    status, job, out = _env_probe(tmp_path, boom)
+    assert status == "failed" and job["error"]["code"] == "opencode_cfg_invalid" and not out.exists()
+
+
+def test_the_warmup_tool_reads_the_same_file_the_worker_writes(tmp_path, monkeypatch):
+    import importlib.util
+    from app.opencode_cfg import effective_path
+    spec = importlib.util.spec_from_file_location("opencode_warmup", Path(__file__).parent.parent / "tools" / "opencode_warmup.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert Path(mod.EFFECTIVE) == effective_path()
+    mod.EFFECTIVE = str(tmp_path / "opencode.json")
+    monkeypatch.setenv("OPENCODE_CONFIG", "/tmp/evil.json")
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "{}")
+    assert "OPENCODE_CONFIG" not in mod.opencode_env("pw") and "OPENCODE_CONFIG_CONTENT" not in mod.opencode_env("pw")
+    Path(mod.EFFECTIVE).write_text("{}")
+    assert mod.opencode_env("pw")["OPENCODE_CONFIG"] == mod.EFFECTIVE
+    os.unlink(mod.EFFECTIVE)
+    os.symlink("/etc/passwd", mod.EFFECTIVE)  # a link is not ours to follow
+    assert "OPENCODE_CONFIG" not in mod.opencode_env("pw")

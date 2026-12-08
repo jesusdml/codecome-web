@@ -45,7 +45,8 @@ const temps = h => !h.temps ? (h.temp_c != null ? h.temp_c + " °C" : "")
 function Pulse({ j, worker }) {
   const head = html`<p>${jstatus(j.status)} <b>${phaseName(j.action)}</b> ${j.finding || ""}
     <span class="mut small"> · ${t("job.meta", { id: j.id, user: j.requested_by, profile: profileName(j.profile) })}</span></p>
-    ${j.error && html`<p class="c-bad">${errText(j.error)}</p>`}`;
+    ${j.error && html`<p class="c-bad">${errText(j.error)}</p>`}
+    ${j.error && has("error." + j.error.code + ".hint") && html`<p class="small mut">${t("error." + j.error.code + ".hint")}</p>`}`;
   if (j.status === "queued") return html`${head}<p class="mut">${t("pulse.queued")}</p>
     ${!worker.alive && html`<div class="banner">${t("jobs.worker_down", { detail: "" })}</div>`}`;
   const l = j.live;

@@ -40,6 +40,12 @@ app/static/vendor/preact-htm.js
     - Preact: MIT License, Copyright (c) 2015-present Jason Miller
               Text: app/static/vendor/LICENSE-preact.txt
 
+app/static/vendor/qrcode-generator.js
+    qrcode-generator 2.0.4 (dist/qrcode.mjs), unmodified, renamed.
+    MIT License, Copyright (c) 2009 Kazuhiko Arase
+    Text: app/static/vendor/LICENSE-qrcode-generator.txt
+    "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
+
 app/static/vendor/fonts/inter-*.woff2
     Inter (variable, latin and latin-ext subsets), SIL Open Font License 1.1.
     Text: app/static/vendor/fonts/OFL-Inter.txt
@@ -57,7 +63,8 @@ Third-party dependencies installed separately (not shipped here)
 
 Installed by pip from requirements.txt, each under its own license:
 FastAPI (MIT), Uvicorn (BSD-3-Clause), PyYAML (MIT), markdown-it-py (MIT),
-and their dependencies.
+yara-python (Apache-2.0; its wheels include libyara, BSD-3-Clause), and their
+dependencies.
 
 System tools used at run time: GnuPG (archives), OpenSSL (local HTTPS CA),
 Docker (through CodeCome), all installed from the operating system.

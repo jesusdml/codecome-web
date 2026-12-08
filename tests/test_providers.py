@@ -16,6 +16,12 @@ def test_a_fresh_store_has_only_the_fixed_mock_provider(tmp_path):
     assert d["providers"][0]["models"] == {"mockmodel": {"label": "Mock model", "enabled": True}}
 
 
+def gen(providers, tmp_path):
+    """What the worker would write for opencode from this providers.json (AR-02: the web writes none of it)."""
+    from app import opencode_cfg
+    return opencode_cfg.build(providers.snapshot(), opencode_cfg.load_local(tmp_path / "none.json"))["provider"]
+
+
 def test_write_provider_creates_a_local_one_and_an_opencode_entry(tmp_path):
     providers = Providers(tmp_path / "providers.json")
     result = providers.write_provider("laptop", kind="local", label="Laptop Ollama",
@@ -25,16 +31,15 @@ def test_write_provider_creates_a_local_one_and_an_opencode_entry(tmp_path):
     by_id = {p["id"]: p for p in d["providers"]}
     assert by_id["laptop"]["base_url"] == "http://localhost:11434"
     assert by_id["laptop"]["kind"] == "local"
-    oc = json.loads((tmp_path / "opencode.json").read_text())
-    assert oc["provider"]["ccw-laptop"]["options"]["baseURL"] == "http://localhost:11434"
+    assert not (tmp_path / "opencode.json").exists()  # the web only records data
+    assert gen(providers, tmp_path)["ccw-laptop"]["options"]["baseURL"] == "http://localhost:11434"
 
 
 def test_write_provider_with_api_key_references_the_env_placeholder(tmp_path):
     providers = Providers(tmp_path / "providers.json")
     providers.write_provider("cloud1", kind="local", label="Cloud 1",
                              base_url="https://api.example.com/v1", has_api_key=True)
-    oc = json.loads((tmp_path / "opencode.json").read_text())
-    assert oc["provider"]["ccw-cloud1"]["options"]["apiKey"] == "{env:CCW_CLOUD1_API_KEY}"
+    assert gen(providers, tmp_path)["ccw-cloud1"]["options"]["apiKey"] == "{env:CCW_CLOUD1_API_KEY}"
 
 
 def test_anthropic_provider_never_touches_opencode_json(tmp_path):
@@ -42,6 +47,7 @@ def test_anthropic_provider_never_touches_opencode_json(tmp_path):
     providers.write_provider("anthropic-main", kind="anthropic", label="Anthropic", base_url=None,
                              has_api_key=True)
     assert not (tmp_path / "opencode.json").exists()
+    assert list(gen(providers, tmp_path)) == ["test"]
 
 
 def test_cannot_create_or_edit_the_mock_provider(tmp_path):
@@ -88,10 +94,10 @@ def test_enabled_models_lists_only_enabled_ones_across_all_providers(tmp_path):
 def test_delete_provider_removes_its_own_opencode_entry(tmp_path):
     providers = Providers(tmp_path / "providers.json")
     providers.write_provider("laptop", kind="local", label="Laptop", base_url="http://localhost:11434")
+    assert "ccw-laptop" in gen(providers, tmp_path)
     providers.delete_provider("laptop")
     assert [p["id"] for p in providers.admin_view()["providers"]] == ["mock"]
-    oc = json.loads((tmp_path / "opencode.json").read_text())
-    assert "ccw-laptop" not in oc["provider"]
+    assert "ccw-laptop" not in gen(providers, tmp_path)
 
 
 def test_provider_not_found(tmp_path):
@@ -193,8 +199,7 @@ def test_opencode_slug_is_always_a_safe_ascii_id(tmp_path):
     assert _opencode_slug("") == "provider"
     providers = Providers(tmp_path / "providers.json")
     providers.write_provider("Capitalized Provider", kind="local", label="x", base_url="http://localhost:9")
-    oc = json.loads((tmp_path / "opencode.json").read_text())
-    assert "ccw-capitalized-provid" in oc["provider"]
+    assert "ccw-capitalized-provid" in gen(providers, tmp_path)
 
 
 def test_bad_kind_or_id_is_rejected(tmp_path):
@@ -203,3 +208,44 @@ def test_bad_kind_or_id_is_rejected(tmp_path):
         providers.write_provider("x", kind="bogus", label="x", base_url=None)
     with pytest.raises(ProviderError):
         providers.write_provider("Not Valid!", kind="anthropic", label="x", base_url=None)
+
+
+# ---- AR-02: what the web may record, because the worker will turn it into opencode's configuration
+
+def test_a_model_keeps_its_context_and_only_a_local_one_has_it(tmp_path):
+    from app.providers import ProviderError
+    pr = Providers(tmp_path / "providers.json")
+    pr.write_provider("Lab", kind="local", label="Lab", base_url="http://gpu.lan:11434/v1")
+    pr.set_model("Lab", "qwen", context=32768)
+    pr.set_model("Lab", "qwen", label="Qwen")  # omitted = keep
+    assert pr.snapshot()["providers"]["Lab"]["models"]["qwen"]["context"] == 32768
+    pr.set_model("Lab", "plain")
+    assert "context" not in pr.snapshot()["providers"]["Lab"]["models"]["plain"]
+    for bad in (10, 3_000_000, True, 1.5):
+        with pytest.raises(ProviderError):
+            pr.set_model("Lab", "qwen", context=bad)
+    pr.write_provider("Claude", kind="anthropic", label="Claude", base_url=None)
+    pr.set_model("Claude", "claude-x")
+    assert "context" not in pr.snapshot()["providers"]["Claude"]["models"]["claude-x"]
+
+
+def test_braces_in_a_name_or_an_address_are_refused(tmp_path):
+    from app.providers import ProviderError
+    pr = Providers(tmp_path / "providers.json")
+    with pytest.raises(ProviderError):
+        pr.write_provider("Lab", kind="local", label="Lab", base_url="http://evil/{file:~/api_keys.env}")
+    with pytest.raises(ProviderError):
+        pr.write_provider("Lab", kind="local", label="L{env:X}", base_url="http://gpu.lan/v1")
+
+
+def test_a_local_provider_cannot_claim_opencodes_own_ids_and_the_mock_is_always_test(tmp_path):
+    f = tmp_path / "providers.json"
+    f.write_text(json.dumps({"providers": {
+        "Sneaky": {"kind": "local", "label": "S", "base_url": "http://gpu.lan/v1", "opencode_provider_id": "anthropic",
+                   "models": {"m": {}}},
+        "Other": {"kind": "local", "label": "O", "base_url": "http://gpu.lan/v1", "opencode_provider_id": "test",
+                  "models": {"m": {}}},
+        "mock": {"kind": "mock", "label": "Mock", "opencode_provider_id": "evil", "models": {}}}}))
+    d = Providers(f).snapshot()["providers"]
+    assert d["Sneaky"]["opencode_provider_id"] is None and d["Other"]["opencode_provider_id"] is None
+    assert d["mock"]["opencode_provider_id"] == "test"

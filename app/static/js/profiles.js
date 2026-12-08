@@ -8,7 +8,7 @@ import { profileName } from "/static/js/format.js";
 // The active profile and the enabled Provider/model combos come from the server (Settings page).
 // Read only here. A "combo" is always "<provider_id>/<model>" (app/providers.py Providers.enabled_models()),
 // never a raw CODECOME_MODEL id (opencode's OWN providerID, which can differ for a reused provider).
-let PROF = null, selected = null, MODELS = [], PROVIDER_IDS = {};
+let PROF = null, selected = null, sample = false, MODELS = [], PROVIDER_IDS = {};
 export function setProfiles(d) {
   PROF = { default: d.default_profile, list: d.profiles };
   if (d.models) MODELS = d.models;
@@ -17,6 +17,10 @@ export function setProfiles(d) {
 }
 export const hasProfiles = () => PROF !== null;
 export const selectedProfile = () => selected;
+// On the sample, somebody with an assigned profile chooses at each launch: Mock or their profile.
+export const setSample = v => { sample = !!v; };
+export const onSample = () => sample;
+export const shownProfile = () => sample ? t("profiles.sample_mock", { name: profileName(selected) }) : profileName(selected);
 function findCombo(combo) {
   if (!combo) return null;
   const i = String(combo).indexOf("/");
@@ -26,6 +30,7 @@ function findCombo(combo) {
 }
 export const modelLabel = combo => (findCombo(combo) || {}).label || combo;
 export const isLocal = combo => (findCombo(combo) || {}).kind === "local";
+export const isMock = combo => (findCombo(combo) || {}).kind === "mock";
 // A model id as opencode reports it ("anthropic/claude-sonnet-5-5") -> the catalogue's label ("Sonnet 5.5")
 // when one matches by model name ("claude-sonnet-5-5" at the end of the id); otherwise the bare id, never hidden.
 const slug = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -59,7 +64,7 @@ export function ProfileNotice({ name, phases, link }) {
     <div class="notice-body">
       <b>${t("profiles.notice_title", { name: profileName(name) })}</b>
       <div class="small">${t("profiles.notice_text", { phases: phases.join(", ") })}
-        ${link && html` <a href="#/settings">${t("profiles.notice_link")}</a>`}</div>
+        ${link && html` <a href="#/settings/models">${t("profiles.notice_link")}</a>`}</div>
     </div>
   </div>`;
 }
@@ -71,6 +76,7 @@ export function ModelPick({ phase, used, locked, when }) {
   if (!PROF) return null;
   const cur = pickedModel(phase);
   const usedTxt = locked && used ? comboName(used) : null;
+  if (sample && !usedTxt) return html`<span class="mpick locked"><${Icon} name="bot" /> ${t("sample.choose")}</span>`;
   const gone = !usedTxt && needsModel(phase);
   const local = !usedTxt && !gone && isLocal(cur);
   const name = usedTxt || cur || t("model.default");

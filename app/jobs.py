@@ -22,7 +22,11 @@ ACTIONS = tuple(f"phase-{i}" for i in range(1, 7))
 # Maintenance jobs (v1.1): file work on the workspace done by the worker in Python, never `make`.
 # Exclusive: one may only start with nothing else active, and no phase starts while one is active.
 MAINT_ACTIONS = ("archive", "rescue", "upload", "reset", "delete_archive", "set_api_key", "delete_api_key",
-                 "discover_models", "check_update")
+                 "discover_models", "check_update", "detect")
+# What spends model money: counted in the audit's usage and archived with it.
+COSTED_ACTIONS = ACTIONS + ("detect",)
+# Detection rules are only written for a proven finding.
+DETECT_NEEDS = ("CONFIRMED", "EXPLOITED")
 TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")  # archive id / upload id
 # Per-finding phases: the status the finding must be in to launch them.
 NEEDS_FINDING = {"phase-4": "PENDING", "phase-5": "CONFIRMED"}
@@ -181,13 +185,16 @@ class JobDB:
             return cur.lastrowid
 
     def enqueue_maintenance(self, action: str, user: str, *, target: str | None = None,
-                            secret: str | None = None, params: dict | None = None) -> int:
+                            secret: str | None = None, params: dict | None = None, finding: str | None = None,
+                            profile: str | None = None, model: str | None = None) -> int:
         """Exclusive job: refused while ANY job is queued or running (and phases are refused while
         it is active, see `enqueue`). Checked and inserted in one IMMEDIATE transaction."""
         if action not in MAINT_ACTIONS:
             raise InvalidJob("action_not_allowed")
         if target is not None and not TARGET_RE.match(target):
             raise InvalidJob("invalid_target")
+        if finding is not None:
+            validate_id(finding)
         with self._conn() as c:
             c.execute("BEGIN IMMEDIATE")
             busy = c.execute("SELECT id, action FROM jobs WHERE status IN ('queued','running') ORDER BY id LIMIT 1").fetchone()
@@ -195,8 +202,10 @@ class JobDB:
                 c.execute("ROLLBACK")
                 raise DuplicateJob("jobs_active", id=busy["id"], action=busy["action"])
             cur = c.execute(
-                "INSERT INTO jobs(action,status,requested_by,created_at,target,secret,params) VALUES(?,?,?,?,?,?,?)",
-                (action, "queued", user, time.time(), target, secret, json.dumps(params) if params else None),
+                "INSERT INTO jobs(action,status,requested_by,created_at,target,secret,params,finding,profile,model)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (action, "queued", user, time.time(), target, secret, json.dumps(params) if params else None,
+                 finding, profile, model),
             )
             c.execute("COMMIT")
             return cur.lastrowid
@@ -241,10 +250,10 @@ class JobDB:
         return dict(row) if row else None
 
     def model_jobs(self) -> list[dict]:
-        """Queued or running phase jobs, oldest first."""
+        """Queued or running jobs that use a model (phases and detection rules), oldest first."""
         with self._conn() as c:
             rows = c.execute("SELECT id, action, profile, model FROM jobs WHERE status IN ('queued','running')"
-                             f" AND action IN ({_IN_PHASES}) ORDER BY id", ACTIONS).fetchall()
+                             f" AND action IN ({','.join('?' * len(COSTED_ACTIONS))}) ORDER BY id", COSTED_ACTIONS).fetchall()
         return [dict(r) for r in rows]
 
     # ---------- archive / rescue bookkeeping (worker) ----------
@@ -279,7 +288,7 @@ class JobDB:
             for r in rows:
                 if not isinstance(r, dict) or not isinstance(r.get("id"), int) or isinstance(r.get("id"), bool):
                     continue
-                if r.get("action") not in ACTIONS or r.get("status") not in FINAL:
+                if r.get("action") not in COSTED_ACTIONS or r.get("status") not in FINAL:
                     continue
                 if r["id"] in keep:  # this archive's own row, still here: nothing to do
                     continue
@@ -344,7 +353,7 @@ class JobDB:
             if not row or row["status"] not in ACTIVE:
                 c.execute("ROLLBACK")
                 return False
-            if row["status"] == "running" and row["action"] in MAINT_ACTIONS:
+            if row["status"] == "running" and row["action"] in MAINT_ACTIONS and row["action"] != "detect":
                 c.execute("ROLLBACK")  # half-done file work must finish (or fail) on its own
                 return False
             if row["status"] == "queued":  # never started: cancelled right away

@@ -12,7 +12,7 @@ import { secs, usd } from "/static/js/format.js";
 const TK = ["cache_read", "cache_write", "input", "output"];  // fixed order = fixed colour slot
 const num = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
 const sumTk = tk => [...TK, "reasoning"].reduce((a, k) => a + (tk[k] || 0), 0);  // the total counts reasoning too; the bars stay at 4 series
-const phaseLabel = k => has(`phase.${k}.title`) ? `${k} · ${t(`phase.${k}.title`)}` : k;
+const phaseLabel = k => has(`phase.${k}.title`) ? `${k} · ${t(`phase.${k}.title`)}` : has(`phase.${k}`) ? t(`phase.${k}`) : k;
 
 function Kpis({ usage, jobs, matrix }) {
   const tot = usage.total;

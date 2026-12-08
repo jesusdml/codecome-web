@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """What Settings promises about models and keys, checked where it counts: in the request the model
 endpoint receives (see tests/e2e_bench.py for how to run it)."""
+import json
 import os
 import shutil
+import socket
 from pathlib import Path
 
 import pytest
@@ -242,3 +244,92 @@ def test_a_content_filter_block_is_reported_as_such(bench):
     bench.wait(lambda: bench.job(job_id)["status"] not in ("queued", "running"), 120, "the phase did not end")
     job = bench.job(job_id)
     assert job["error"] == {"code": "model_blocked", "params": {"model": combo}}, bench.log_of(job)
+
+
+def test_the_web_writes_no_opencode_file_and_what_the_worker_writes_is_closed(bench):
+    """AR-02: a model added in Settings reaches a real phase through a file only the worker wrote."""
+    job, seen = bench.launch(model=local(bench, key="local-key-BBBB"))
+    assert asked(seen) == {("small:32k", "local-key-BBBB")}, bench.log_of(job)
+    assert not (bench.cfg / "opencode.json").exists()  # the web only wrote providers.json and profiles.json
+    eff = bench.base / "home" / ".codecome-web" / "opencode.json"
+    data = json.loads(eff.read_text())
+    assert set(data) == {"$schema", "provider", "agent"}  # nothing else can come in: no plugin, no mcp
+    entry = next(v for k, v in data["provider"].items() if k.startswith("ccw-"))
+    assert entry["options"]["apiKey"].startswith("{env:CCW_") and "local-key-BBBB" not in eff.read_text()
+    assert (eff.stat().st_mode & 0o777) == 0o644 and (eff.parent.stat().st_mode & 0o777) == 0o700
+
+
+def test_the_web_runs_nothing_from_codecome(bench):
+    """AR-03: only the worker's job runs CodeCome's gate; the web looks at the disk itself."""
+    probes = bench.base / "probes"
+    probes.mkdir()
+    init = bench.root / "tools" / "phases" / "__init__.py"
+    init.write_text(init.read_text() + f"\nimport os\nopen({str(probes)!r} + '/' + "
+                    "('job' if os.environ.get('CCW_JOB_MARK') else 'web') + '-' + str(os.getpid()), 'w').close()\n")
+    bench.ok("GET", "/audit")
+    job, seen = bench.launch(model=local(bench, key="local-key-CCCC"))
+    bench.ok("GET", "/audit")
+    ran = {p.name.split("-")[0] for p in probes.iterdir()}
+    assert seen and ran == {"job"}, (ran, bench.log_of(job))
+
+
+@pytest.mark.parametrize("status,error,code", [
+    (400, {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}, "no_credit"),
+    (401, {"type": "authentication_error", "message": "invalid x-api-key"}, "key_rejected"),
+    (400, {"type": "invalid_request_error", "message": "prompt is too long: 210000 tokens > 200000 maximum"}, "context_too_small"),
+])
+def test_a_phase_the_provider_refuses_says_why(bench, status, error, code):
+    combo = anthropic(bench)
+    bench.idle()
+    bench.fake.refusal = (status, error)
+    job_id = bench.ok("POST", "/jobs", action="phase-1", model=combo)["id"]  # left to end by itself
+    try:
+        bench.wait(lambda: bench.job(job_id)["status"] not in ("queued", "running"), 240, "the phase never ended")
+    finally:
+        bench._stop_job(job_id)
+    job = bench.job(job_id)
+    got = job["error"] or {}
+    assert got["code"] == code, bench.log_of(job)[-2500:]
+    assert "claude-sonnet-5-5" in got["params"]["model"] or "Claude" in got["params"]["model"]
+
+
+def test_the_mock_is_reached_from_a_profile_made_in_settings(bench):
+    """Seen in review: such a profile carries no variables, so opencode had no port for the Mock."""
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tests.e2e_bench import FakeModel
+
+    mock = ThreadingHTTPServer(("127.0.0.1", 18080), FakeModel)  # where codecome-mock.service listens
+    mock.seen, mock.delay, mock.command, mock.refusal, mock.finish = [], 0.0, None, None, "stop"
+    threading.Thread(target=mock.serve_forever, daemon=True).start()
+    try:
+        combo = local(bench)
+        bench.ok("PUT", "/settings/profiles/team", phase_models={k: combo for k in "123456"})
+        bench.idle()
+        job_id = bench.ok("POST", "/jobs", action="phase-1", profile="team", model="mock/mockmodel")["id"]
+        try:
+            bench.wait(lambda: mock.seen or bench.job(job_id)["status"] not in ("queued", "running"), 90,
+                       "nothing happened")
+        finally:
+            bench._stop_job(job_id)
+        assert any(s["model"] == "mockmodel" for s in mock.seen), bench.log_of(bench.job(job_id))[-1500:]
+    finally:
+        mock.shutdown()
+        mock.server_close()
+
+
+def test_a_provider_nobody_answers_at_is_named_as_such(bench):
+    """Seen on a clean VM: an address with nothing behind it ended as a bare "exit code 2"."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # closed again right away: nothing listens there
+    combo = local(bench, key="local-key-AAAA", url=f"http://127.0.0.1:{port}/v1")
+    bench.idle()
+    job_id = bench.ok("POST", "/jobs", action="phase-1", model=combo)["id"]  # left to end by itself
+    try:
+        bench.wait(lambda: bench.job(job_id)["status"] not in ("queued", "running"), 240, "the phase never ended")
+    finally:
+        bench._stop_job(job_id)
+    job = bench.job(job_id)
+    assert (job["error"] or {}).get("code") == "unreachable", bench.log_of(job)[-2500:]

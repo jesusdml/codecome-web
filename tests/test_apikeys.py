@@ -7,7 +7,7 @@ import stat
 
 import pytest
 
-from app.apikeys import ALLOWED_KEYS, ApiKeyError, delete_key, env_for_launch, mask, set_key
+from app.apikeys import ALLOWED_KEYS, ApiKeyError, delete_key, read_stored, mask, set_key
 
 
 def test_mask_shows_only_the_last_four_characters():
@@ -20,7 +20,7 @@ def test_set_key_creates_a_0600_file(tmp_path):
     masked = set_key(p, "ANTHROPIC_API_KEY", "sk-ant-abcd1234")
     assert masked == "…1234"
     assert stat.S_IMODE(p.stat().st_mode) == 0o600
-    assert env_for_launch(p) == {"ANTHROPIC_API_KEY": "sk-ant-abcd1234"}
+    assert read_stored(p) == {"ANTHROPIC_API_KEY": "sk-ant-abcd1234"}
 
 
 def test_set_key_overwrites_without_touching_other_keys(tmp_path, monkeypatch):
@@ -29,7 +29,7 @@ def test_set_key_overwrites_without_touching_other_keys(tmp_path, monkeypatch):
     set_key(p, "ANTHROPIC_API_KEY", "first-value")
     set_key(p, "OTHER_KEY", "second-value")
     set_key(p, "ANTHROPIC_API_KEY", "replaced-value")
-    assert env_for_launch(p) == {"ANTHROPIC_API_KEY": "replaced-value", "OTHER_KEY": "second-value"}
+    assert read_stored(p) == {"ANTHROPIC_API_KEY": "replaced-value", "OTHER_KEY": "second-value"}
 
 
 def test_delete_key_removes_only_that_one(tmp_path, monkeypatch):
@@ -38,7 +38,7 @@ def test_delete_key_removes_only_that_one(tmp_path, monkeypatch):
     set_key(p, "ANTHROPIC_API_KEY", "a-value")
     set_key(p, "OTHER_KEY", "b-value")
     assert delete_key(p, "ANTHROPIC_API_KEY") is True
-    assert env_for_launch(p) == {"OTHER_KEY": "b-value"}
+    assert read_stored(p) == {"OTHER_KEY": "b-value"}
     assert delete_key(p, "ANTHROPIC_API_KEY") is False  # already gone: no error, just nothing to do
 
 
@@ -64,8 +64,8 @@ def test_bad_values_refused(tmp_path, bad):
         set_key(p, "ANTHROPIC_API_KEY", bad)
 
 
-def test_env_for_launch_on_a_missing_file_is_just_empty(tmp_path):
-    assert env_for_launch(tmp_path / "does-not-exist.env") == {}
+def test_read_stored_on_a_missing_file_is_just_empty(tmp_path):
+    assert read_stored(tmp_path / "does-not-exist.env") == {}
 
 
 def test_allowed_keys_is_a_closed_list():

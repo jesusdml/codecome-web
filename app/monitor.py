@@ -13,9 +13,11 @@ Sources:
 from __future__ import annotations
 
 import collections
+import errno
 import json
 import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -150,6 +152,22 @@ def beat_summary(times, now: float, keep: int = 40) -> dict:
     }
 
 
+def open_log_for_read(path: Path) -> int:
+    """Open a job log for reading, never through a symlink and only if it is the plain file this
+    process's own user created: the web owns the logs directory, so a name in it can be swapped for a
+    link to a file only the worker may read, and whatever the monitor reads ends up in the database
+    the web reads (AR-02). Raises OSError otherwise."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1:
+            raise OSError(errno.EPERM, "unexpected job log")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 class LogTail:
     """Follows the job output, telling real output apart from server heartbeats."""
 
@@ -166,18 +184,20 @@ class LogTail:
 
     def poll(self, now: float) -> None:
         try:
-            size = self.path.stat().st_size
+            fd = open_log_for_read(self.path)
         except OSError:
             return
-        self.bytes = size
-        if size <= self._offset:
-            return
-        start = max(self._offset, size - self.MAX_READ)
-        if start > self._offset:  # a lot of text at once: keep the end
-            self._rest = ""
-        with open(self.path, "rb") as f:
-            f.seek(start)
-            chunk = f.read(size - start).decode("utf-8", "replace")
+        try:
+            size = os.fstat(fd).st_size
+            self.bytes = size
+            if size <= self._offset:
+                return
+            start = max(self._offset, size - self.MAX_READ)
+            if start > self._offset:  # a lot of text at once: keep the end
+                self._rest = ""
+            chunk = os.pread(fd, size - start, start).decode("utf-8", "replace")
+        finally:
+            os.close(fd)
         self._offset = size
         *lines, self._rest = (self._rest + ANSI_RE.sub("", chunk).replace("\r", "\n")).split("\n")
         for line in lines:
@@ -205,19 +225,61 @@ def _add_usage(a: dict, b: dict) -> dict:
 
 # What opencode reports when the provider's content filter cuts the model off.
 FILTERED = ("content-filter", "content_filter")
-# CodeCome's own closing line, for a run whose transcript was never seen.
-FILTERED_LOG_RE = re.compile(
-    r"reason:\s+CodeCome\s+observed\s+finish\s+reason\s+'content[-_]filter',\s+which\s+means")
+# CodeCome's own closing "reason:" line, one pattern per cause a user can act on.
+LOG_CAUSES = (
+    ("model_blocked", re.compile(
+        r"reason:\s+CodeCome\s+observed\s+finish\s+reason\s+'content[-_]filter',\s+which\s+means")),
+    ("output_limit", re.compile(r"reason:\s+CodeCome\s+observed\s+output\s+budget\s+exhaustion")),
+    ("cut_off", re.compile(r"reason:\s+CodeCome\s+observed\s+the\s+model/provider\s+stop\s+mid-turn\s+with")),
+    ("no_result", re.compile(r"reason:\s+Phase\s+\S+\s+reported\s+terminal\s+finish\s+reason\s+'[^']*',\s+"
+                             r"but\s+required\s+durable\s+artifacts")),
+)
+# What providers say, read only from opencode's own error events (never from free log text, where the
+# audited code could say anything).
+NO_CREDIT_RE = re.compile(r"credit balance is too low|insufficient_quota|exceeded your current quota|"
+                          r"insufficient (?:credits?|funds|balance)", re.I)
+TOO_LONG_RE = re.compile(r"context_length_exceeded|prompt is too long|exceeds the context window|"
+                         r"maximum context length", re.I)
+# Nobody answered at the provider's address: the service is off, the address is wrong or something is in the way.
+UNREACHABLE_RE = re.compile(r"cannot connect to api|\bE(?:CONNREFUSED|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|TIMEDOUT)\b", re.I)
 
 
-def log_says_filtered(path: Path, tail_bytes: int = 65536) -> bool:
+def error_cause(error) -> str | None:
+    """The cause behind one opencode error object, or None if it is not one we can name."""
+    if not isinstance(error, dict):
+        return None
+    name = error.get("name")
+    data = error.get("data") if isinstance(error.get("data"), dict) else {}
+    text = f"{data.get('message') or ''} {data.get('responseBody') or ''}"
+    if data.get("statusCode") == 402 or NO_CREDIT_RE.search(text):
+        return "no_credit"
+    if name == "ProviderAuthError" or data.get("statusCode") == 401:
+        return "key_rejected"
+    if name == "ContextOverflowError" or TOO_LONG_RE.search(text):
+        return "context_too_small"
+    if name == "MessageOutputLengthError":
+        return "output_limit"
+    if not data.get("statusCode") and UNREACHABLE_RE.search(text):  # with a status, somebody did answer
+        return "unreachable"
+    return None
+
+
+def log_cause(path: Path, tail_bytes: int = 65536) -> str | None:
+    """What CodeCome's closing lines say stopped the phase, if it is one of LOG_CAUSES."""
     try:
-        with open(path, "rb") as f:
-            f.seek(max(0, f.seek(0, os.SEEK_END) - tail_bytes))
-            text = f.read(tail_bytes).decode("utf-8", "replace")
+        fd = open_log_for_read(path)
     except OSError:
-        return False
-    return bool(FILTERED_LOG_RE.search(ANSI_RE.sub("", text)))
+        return None
+    try:
+        size = os.fstat(fd).st_size
+        start = max(0, size - tail_bytes)
+        text = ANSI_RE.sub("", os.pread(fd, size - start, start).decode("utf-8", "replace"))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    found = [(m.start(), code) for code, rx in LOG_CAUSES for m in rx.finditer(text)]
+    return max(found)[1] if found else None  # the last one written
 
 
 class TranscriptTail:
@@ -248,6 +310,13 @@ class TranscriptTail:
         self._model_pair: tuple[str | None, str | None] = (None, None)
         # "provider/model" whose last answer the content filter cut, if nothing finished well after it.
         self.blocked: str | None = None
+        # cause -> "provider/model" of opencode errors that no later finished step has disproved.
+        self.errors: dict[str, str] = {}
+
+    def _note_error(self, error) -> None:
+        cause = error_cause(error)
+        if cause:
+            self.errors[cause] = self.model or "?"
 
     def _discover(self, pids: set[int]) -> None:
         try:
@@ -295,6 +364,8 @@ class TranscriptTail:
             st = props.get("status") or {}
             self.agent_status = st.get("type")
             self.retry = {k: st.get(k) for k in ("attempt", "message") if k in st} if self.agent_status == "retry" else None
+            if self.retry:
+                self._note_error({"data": {"message": self.retry.get("message")}})
         elif t == "message.part.delta":
             self._deltas.append(now)
         elif t == "session.updated":
@@ -315,6 +386,7 @@ class TranscriptTail:
                 self._model_pair = (m.get("providerID"), m["id"])
         elif t == "message.updated":
             info = props.get("info") or {}
+            self._note_error(info.get("error"))
             m = info.get("model") if isinstance(info.get("model"), dict) else {}
             if info.get("id") and len(self._msgs) < 5000:
                 self._msgs[info["id"]] = {
@@ -323,6 +395,7 @@ class TranscriptTail:
                     "model": info.get("modelID") or m.get("modelID") or m.get("id")}
         elif t == "session.error":
             error = props.get("error")
+            self._note_error(error)
             if isinstance(error, dict) and error.get("name") == "ContentFilterError":
                 self.blocked = self.blocked or self.model or "?"
         elif t == "message.part.updated":
@@ -330,6 +403,8 @@ class TranscriptTail:
             if part.get("type") == "step-finish" and part.get("reason"):
                 msg = self._msgs.get(part.get("messageID"), {})
                 provider, model = msg.get("provider") or self._model_pair[0], msg.get("model") or self._model_pair[1]
+                if part["reason"] in ("stop", "tool-calls"):
+                    self.errors.clear()  # the provider answered after it: that was not the end of the run
                 self.blocked = None if part["reason"] not in FILTERED else (
                     f"{provider}/{model}" if provider and model else self.model or "?")
             if part.get("type") == "step-finish" and part.get("id") and part.get("sessionID"):

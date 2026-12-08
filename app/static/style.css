@@ -477,6 +477,8 @@
   .modal { width:min(560px,100%); background:var(--bg); color:var(--fg); border-radius:var(--r-lg); box-shadow:var(--shadow-2); padding:18px 20px; border:1px solid var(--line); }
   .modal.wide { width:min(760px,100%); max-height:90vh; overflow:auto; }
   .notesbox { max-height:34vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:2px 14px; }
+  ul.detrules { list-style:none; padding:0; margin:0 0 10px; } ul.detrules li { margin:0 0 6px; }
+  pre.rulesrc { max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:12.5px/1.5 var(--mono); }
   pre.cmdline { font:13px/1.5 var(--mono); border:1px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
   .modal h3 { margin:0 0 6px; font-size:18px; font-weight:800; }
   .modal textarea { display:block; width:100%; margin-top:6px; font:14px/1.5 var(--sans); color:var(--fg); background:var(--card);
@@ -497,8 +499,6 @@
   .hero .heroback { font-size:13px; margin-bottom:10px; color:var(--t-dim); }
   .hero .heroback a { color:#d6dae2; text-decoration:none; } .hero .heroback a:hover { color:#fff; text-decoration:underline; }
   .hero .heroactions { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
-  .hero ul.tips { margin:0 0 6px; padding-left:18px; color:#bcc0c8; font-size:14.5px; line-height:1.5; }
-  .hero ul.tips li { margin:2px 0; } .hero ul.tips li::marker { color:var(--accent, #f0a35e); }
   .hero .heroactions .btn { margin:0; text-decoration:none; }
   .btn.ondark { background:transparent; color:#fff; border-color:rgba(255,255,255,.28); }
   .btn.ondark:hover { border-color:#fff; }
@@ -556,3 +556,53 @@
   .btn.danger.outline { background:transparent; color:var(--bad); border:1px solid var(--bad); }
   .btn.danger.outline:disabled { opacity:.45; cursor:not-allowed; }
   table.archives .models { font-size:11.5px; margin-top:3px; max-width:170px; line-height:1.35; }
+
+  /* Accounts: Settings → Users and My account */
+  .acctrow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:8px 0; }
+  .userlist { margin:8px 0 12px; }
+  .userrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .userrow .btn { margin:0; }
+  .modal.acct label:not(.check) { display:flex; flex-direction:column; gap:4px; margin:0 0 10px; }
+  .modal.acct input:not([type=checkbox]) { font:14px/1.4 var(--sans); color:var(--fg); background:var(--card); border:1px solid var(--line);
+    border-radius:8px; padding:7px 10px; width:100%; box-sizing:border-box; }
+  .modal.acct pre.secret { white-space:pre-wrap; overflow-wrap:anywhere; user-select:all; }
+  .modal.acct pre.codes { columns:2; user-select:all; }
+
+  /* Settings: a zone index on the left, one section on the right (#/settings/<section>). */
+  .sethead { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; margin:4px 0 16px; padding-bottom:12px; border-bottom:1px solid var(--line); }
+  .sethead h1 { font-size:30px; font-weight:800; letter-spacing:-.03em; margin:0; }
+  .setshell { display:grid; grid-template-columns:230px minmax(0,1fr); gap:28px; align-items:start; }
+  .setmain { min-width:0; }
+  .setnav { position:sticky; top:12px; display:flex; flex-direction:column; gap:2px; }
+  .setnav .grp { font:600 11px var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--ink-4); margin:14px 10px 4px; }
+  .setnav .grp:first-child { margin-top:0; }
+  .setnav a:not(.inline) { display:flex; align-items:center; gap:9px; padding:7px 10px; border-radius:var(--r-md); color:var(--ink-2); text-decoration:none; font-weight:600; font-size:14px; }
+  .setnav a:not(.inline):hover { background:var(--card); }
+  .setnav a.on:not(.inline) { background:var(--fg); color:var(--bg); }
+  .setnav .badge { margin-left:auto; font:600 10.5px var(--mono); padding:1px 7px; border-radius:999px; color:var(--mut); border:1px solid var(--line-2); white-space:nowrap; }
+  .setnav .badge.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 55%,transparent); background:color-mix(in srgb,var(--warn) 10%,transparent); }
+  .setnav a.on .badge { color:inherit; background:transparent; border-color:color-mix(in srgb,currentColor 40%,transparent); }
+  .setnav .navnote { margin:14px 10px 0; }
+  .hero.zone { grid-template-columns:minmax(0,1fr) 290px; gap:18px 24px; padding:22px 24px; margin:0 0 14px; }
+  .hero.zone h1 { font-size:30px; }
+  .hero.zone .tipgrid { grid-column:1 / -1; display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+  .tipgrid .tip { border:1px solid rgba(255,255,255,.12); border-radius:var(--r-md); padding:9px 11px; background:rgba(255,255,255,.03); font-size:13.5px; line-height:1.45; color:#bcc0c8; }
+  .tipgrid .tip b { display:block; color:var(--t-orange); font:600 11.5px var(--mono); letter-spacing:.06em; text-transform:uppercase; margin-bottom:3px; }
+  .acctgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; margin-bottom:10px; }
+  .settings .acctgrid section.learn { margin:0; display:flex; flex-direction:column; align-items:flex-start; }
+  .acctgrid section.learn p { margin:4px 0 12px; flex:1; }
+  .acctgrid h3 { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
+  .acctgrid h3 svg.ico { color:var(--orange-2); }
+  @media (max-width:860px) { .hero.zone { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:760px) {
+    .setshell { grid-template-columns:minmax(0,1fr); gap:10px; }
+    .setnav { position:static; flex-direction:row; flex-wrap:wrap; gap:6px; padding-bottom:10px; border-bottom:1px solid var(--line); }
+    .setnav .grp, .setnav .navnote, .setnav .badge:not(.warn) { display:none; }
+    .setnav a:not(.inline) { border:1px solid var(--line-2); border-radius:999px; padding:5px 11px; font-size:13.5px; }
+  }
+  .rowbtns { display:inline-flex; gap:10px; margin-left:auto; }
+  svg.qr { display:block; width:min(220px,100%); height:auto; margin:10px auto; border-radius:var(--r-md); }
+  .touchonly { display:none; text-align:center; }
+  @media (pointer:coarse) { .touchonly { display:block; } }
+  .userprofile { display:inline-flex; align-items:center; gap:6px; }
+  .userprofile select { max-width:200px; }

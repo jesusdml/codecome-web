@@ -158,6 +158,7 @@ def test_launcher_can_cancel_their_own_job_without_being_admin(monkeypatch, tmp_
     monkeypatch.setattr(main, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(main, "profiles", complete_profiles(tmp_path))
     monkeypatch.setattr(main, "ADMINS", {"someone-else"})
+    main.auth.store.meta["bob"] = {"profile": main.profiles.resolve(None)}  # without one he could not launch
     (tmp_path / "logs").mkdir()
     cl = TestClient(main.app)
     cl.post("/api/login", json={"username": "bob", "password": PW})

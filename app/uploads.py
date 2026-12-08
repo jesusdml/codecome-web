@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -87,6 +88,26 @@ async def receive(chunks: AsyncIterator[bytes], base: Path, max_bytes: int) -> t
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+
+# Goes only into the download. It is also what tells the two apart: an uploaded copy has one file more than
+# the sample the button loads, so it is audited like anybody's own code, not with Mock (assigned.is_sample).
+SAMPLE_NOTE = ("A tiny web service to try CodeCome Web with a real model.\n"
+               "It has security flaws on purpose: read it, upload it, but never run it on a network.\n")
+
+
+def sample_zip(sample_dir: Path) -> bytes:
+    """The sample project to take away: read it first, then upload it as your own code."""
+    sample_dir = Path(sample_dir)
+    files = sorted(p for p in sample_dir.rglob("*") if p.is_file() and not p.is_symlink()) if sample_dir.is_dir() else []
+    if not files:
+        raise UploadError("sample_unavailable", 404)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in files:
+            zf.writestr("sample-app/" + f.relative_to(sample_dir).as_posix(), f.read_bytes())
+        zf.writestr("sample-app/ABOUT-THIS-SAMPLE.txt", SAMPLE_NOTE)
+    return buf.getvalue()
 
 
 def make_sample(sample_dir: Path, base: Path) -> tuple[str, int]:

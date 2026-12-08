@@ -16,6 +16,18 @@
     from https://raw.githubusercontent.com/preactjs/preact/main/LICENSE (`1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4`)
   - Both are compatible with this project's GPL-3.0-or-later OR AGPL-3.0-or-later. See NOTICE at the repository root.
 
+## QR code (two-step sign-in)
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `qrcode-generator.js` | `dist/qrcode.mjs` of https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-2.0.4.tgz | `ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0` |
+
+- Downloaded 2026-12-07 with user approval; the tarball matched the registry's sha512. Unmodified, only renamed
+  to `.js` so every server types it as JavaScript.
+- No imports, no network access, no `eval`. Export used: `qrcode`.
+- MIT. The package ships no licence file: `LICENSE-qrcode-generator.txt` is the standard MIT text with the
+  copyright line of the file header.
+
 ## Fonts (SIL Open Font License 1.1, licence texts next to the files)
 
 Source: npm @fontsource-variable/inter@5.2.8 and @fontsource-variable/jetbrains-mono@5.2.8 (jsDelivr), latin + latin-ext variable (wght) subsets, downloaded 2026-11-25.

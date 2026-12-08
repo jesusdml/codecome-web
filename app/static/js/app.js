@@ -30,15 +30,26 @@ function Login({ onDone }) {
     const n = e.target.value.length;
     setMask(m => m.length >= n ? m.slice(0, n) : m + Array.from({ length: n - m.length }, glyph).join(""));
   };
-  const user = useRef(null), pass = useRef(null);
+  const [needCode, setNeedCode] = useState(false);
+  const user = useRef(null), pass = useRef(null), code = useRef(null);
   useEffect(() => { user.current && user.current.focus(); }, []);
+  useEffect(() => { needCode && code.current && code.current.focus(); }, [needCode]);
   const submit = async e => {
     e.preventDefault();
     if (!user.current.value) { user.current.focus(); return; }
     if (!pass.current.value) { pass.current.focus(); return; }
+    if (needCode && !code.current.value) { code.current.focus(); return; }
     setBusy(true);
-    try { await post("/api/login", { username: user.current.value, password: pass.current.value }); onDone(); }
-    catch (err) { setMsg(err.message); pass.current.value = ""; setMask(""); pass.current.focus(); }
+    try {
+      await post("/api/login", { username: user.current.value, password: pass.current.value,
+        code: needCode ? code.current.value : null });
+      onDone();
+    } catch (err) {
+      const why = err.detail && err.detail.code;
+      if (why === "mfa_required") { setMsg(""); setNeedCode(true); }
+      else if (why === "bad_code") { setMsg(err.message); code.current.value = ""; code.current.focus(); }
+      else { setMsg(err.message); setNeedCode(false); pass.current.value = ""; setMask(""); pass.current.focus(); }
+    }
     finally { setBusy(false); }
   };
   const host = location.hostname || "localhost";
@@ -57,6 +68,10 @@ function Login({ onDone }) {
           <span class="pwbox"><input ref=${pass} name="p" type="password" class="noecho" autocomplete="current-password"
             aria-label=${t("login.password")} onInput=${onPass}
             onKeyDown=${e => { if (e.key === "Enter") { e.preventDefault(); submit(e); } }} /><span class="pwmask" aria-hidden="true">${mask}<i class="cur"></i></span></span></label>
+        ${needCode && html`<label class="line"><span class="ps">Verification code:</span>
+          <input ref=${code} name="c" autocomplete="one-time-code" inputmode="numeric" spellcheck="false" maxlength="32"
+            aria-label=${t("login.code")} onKeyDown=${e => { if (e.key === "Enter") { e.preventDefault(); submit(e); } }} /></label>
+        <div class="cmt"># ${t("login.code_hint")}</div>`}
         ${msg && html`<div class="err">${msg}</div>`}
         ${busy && html`<div class="dim">…</div>`}
         <div class="gap"></div>
@@ -82,7 +97,7 @@ function View({ route }) {
     case "learn": return html`<${Learn} />`;
     case "first-steps": return html`<${FirstSteps} />`;
     case "report": return html`<${Report} />`;
-    case "settings": return html`<${Settings} />`;
+    case "settings": return html`<${Settings} section=${route.section} />`;
     case "archive": return html`<${Archive} />`;
     case "job": return html`<${Job} id=${route.id} key=${route.id} />`;
     default: return html`<p class="mut">${t("error.unknown")}</p>`;

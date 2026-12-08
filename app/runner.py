@@ -9,8 +9,11 @@ The process runs in its own group so it can be measured and killed as a whole.
 from __future__ import annotations
 
 import collections
+import errno
+import json
 import os
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -23,32 +26,64 @@ import sys
 
 import yaml
 
-from . import apikeys, oneshot, warmup_lock
+from . import apikeys, oneshot, redact, warmup_lock
+from .opencode_cfg import OpencodeCfgError
 from .jobs import MAINT_ACTIONS, JobDB, build_argv, err
 from .safe_extract import ExtractError
 from .ledger import Ledger
-from .profiles import ANTHROPIC_KEY_FROM, ProfileError, Profiles
+from .profiles import ProfileError, Profiles
 from .providers import ProviderError
-from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail, log_says_filtered,
+from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail, log_cause,
                       beat_summary, classify, host_info)
+
+# Why a phase failed, most urgent first (translated as error.<cause> and error.<cause>.hint).
+CAUSES = ("no_credit", "key_rejected", "unreachable", "model_blocked", "context_too_small", "output_limit", "cut_off", "no_result")
 
 OPENCODE_SETUP_WAIT_S = 1500  # the warm-up gives up by itself well before (two starts of 600 s at most)
 
 # Every process of a job inherits it, also the ones that leave its group.
 JOB_MARK = "CCW_JOB_MARK"
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "TZ")
-ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "ANTHROPIC_", "OLLAMA_", "DOCKER_", "XDG_")
+ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "OLLAMA_", "XDG_")
+DOCKER_KEEP = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+               "DOCKER_API_VERSION", "DOCKER_BUILDKIT")  # what the docker CLI reads
+ENV_DROP = ("OPENCODE_AUTH_CONTENT", "OPENCODE_API_KEY", "OPENCODE_CONSOLE_TOKEN", "OPENCODE_SERVER_PASSWORD",
+            "OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR")
+
+
+def _inherited(name: str) -> bool:
+    return ((name in ENV_KEEP or name in DOCKER_KEEP or name.startswith(ENV_PREFIXES))
+            and name not in ENV_DROP and not apikeys.SECRET_NAME_RE.search(name))
 
 
 def clean_env(environ=None) -> dict[str, str]:
+    """Never a key: those come from apikeys.plan(), one provider at a time (R8)."""
     environ = os.environ if environ is None else environ
-    env = {k: v for k, v in environ.items() if k in ENV_KEEP or k.startswith(ENV_PREFIXES)}
+    env = {k: v for k, v in environ.items() if _inherited(k)}
     env.setdefault("TERM", "dumb")
     return env
 
 
+def dropped_env(environ=None) -> list[str]:
+    """Names in the worker's environment a phase does not get and someone might expect (never values)."""
+    environ = os.environ if environ is None else environ
+    return sorted(k for k in environ if not _inherited(k) and k != "OPENCODE_CONFIG"
+                  and k.startswith(("ANTHROPIC_", "DOCKER_", "OPENCODE_", "CODECOME_", "OLLAMA_")))
+
+
 PRODUCED_DIRS = ("itemdb", "runs")
 PRODUCED_MAX = 500
+
+
+def _scrubbed(value, keys: redact.Redactor):
+    """The same structure with every string redacted: what goes to the database comes from the model."""
+    if isinstance(value, str):
+        return keys.text(value)
+    if isinstance(value, dict):
+        return {k: _scrubbed(v, keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrubbed(v, keys) for v in value]
+    return value
 
 
 def _kind(rel: str) -> str:
@@ -113,6 +148,25 @@ class MaintError(Exception):
 MaintHandler = Callable[[dict, "bytearray | None", Callable[[str], None]], dict]
 
 
+def open_job_log(log_dir: Path, job_id: int) -> tuple[int, Path]:
+    """The job's log, created by us and never followed through a link: the web owns the logs directory
+    (AR-02), so a name in it may be a swapped link. Returns (fd opened for appending, its path)."""
+    path = Path(log_dir) / f"{int(job_id)}.log"
+    flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o640)
+    except FileExistsError:  # a job that is being re-run: its own file, if it is one
+        fd = os.open(path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1:
+                raise OSError(errno.EPERM, "unexpected job log")
+        except BaseException:
+            os.close(fd)
+            raise
+    return fd, path
+
+
 class Runner:
     def __init__(self, db: JobDB, root: Path, *, profiles: Profiles | None = None,
                  argv_builder: Callable = build_argv,
@@ -120,7 +174,10 @@ class Runner:
                  stall_s: float = 180.0, clock: Callable[[], float] = time.time,
                  ledger: Ledger | None = None, ingest_every: float = 15.0,
                  maintenance: dict[str, MaintHandler] | None = None, secrets_dir: Path | None = None,
-                 api_keys_path: Path | None = None, warmup_path: Path | None = None):
+                 api_keys_path: Path | None = None, warmup_path: Path | None = None,
+                 log_dir: Path | None = None, opencode_gen: Callable | None = None):
+        self.opencode_gen = opencode_gen  # () -> (path, config): writes what opencode will read (AR-02)
+        self.log_dir = Path(log_dir) if log_dir else None
         self.warmup_path = warmup_path or warmup_lock.default_path()
         self.db = db
         self.root = Path(root)
@@ -136,6 +193,17 @@ class Runner:
         self.maintenance = maintenance or {}
         self.secrets_dir = Path(secrets_dir) if secrets_dir else None
         self.api_keys_path = Path(api_keys_path) if api_keys_path else None
+
+    def _keys_known(self, referenced=()) -> redact.Redactor:
+        """Every key this worker knows, as they are now: for what a job writes (AR-04)."""
+        stored = apikeys.read_stored(self.api_keys_path) if self.api_keys_path is not None else {}
+        auth = apikeys.read_auth(apikeys.auth_path())
+        return redact.Redactor(apikeys.known_secrets(stored, os.environ, auth, referenced))
+
+    def _log_dir(self, job: dict) -> Path:
+        """Where this job's log goes: the worker's own directory, not what the database says (the web
+        can write that row between the claim and now)."""
+        return self.log_dir if self.log_dir is not None else Path(job["log_path"]).parent
 
     def _project(self) -> str:
         try:
@@ -185,12 +253,26 @@ class Runner:
         jid = job["id"]
         name = self.db.take_secret_name(jid)
         secret = None
-        log_path = Path(job["log_path"])
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        started = self.clock()
+        log_dir = self._log_dir(job)
+        log_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with open(log_path, "a", encoding="utf-8") as logf:
+            log_fd, log_path = open_job_log(log_dir, jid)
+        except OSError:
+            self.db.finish(jid, "failed", None, err("launch_failed", detail="log"))
+            return "failed"
+        if job["action"] == "detect" and self.opencode_gen is not None:
+            try:  # the rule generator copies one provider out of that file
+                self.opencode_gen()
+            except (OpencodeCfgError, ProviderError, OSError):
+                os.close(log_fd)
+                self.db.finish(jid, "failed", None, err("opencode_cfg_invalid"))
+                return "failed"
+        started = self.clock()
+        keys = self._keys_known()
+        try:
+            with os.fdopen(log_fd, "a", encoding="utf-8", closefd=True) as logf:
                 def log(msg: str) -> None:
+                    msg = keys.text(msg)
                     now = self.clock()
                     logf.write(time.strftime("%H:%M:%S ") + msg + "\n")
                     logf.flush()
@@ -217,6 +299,10 @@ class Runner:
                     self.db.finish(jid, "failed", None, err("extract_" + e.code))  # error.extract_<code>
                     return "failed"
                 except MaintError as e:
+                    if e.code == "cancelled":  # stopped by the user while waiting for a model
+                        log("cancelled")
+                        self.db.finish(jid, "cancelled", None)
+                        return "cancelled"
                     log(f"failed: {e.code}")
                     self.db.finish(jid, "failed", None, err(e.code, **e.params))
                     return "failed"
@@ -233,13 +319,12 @@ class Runner:
         self.db.finish(jid, "done", 0)
         return "done"
 
-    def _wait_for_opencode(self, jid: int, log_path: Path) -> bool:
+    def _wait_for_opencode(self, jid: int, log_fd: int) -> bool:
         """Right after installing, opencode may still be setting itself up in the background: a phase
         started meanwhile would give up on it. False if the user stopped the job while waiting."""
         if not warmup_lock.busy(self.warmup_path):
             return True
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write("Waiting: opencode is finishing its first-time setup (a few minutes, only once)...\n")
+        os.write(log_fd, b"Waiting: opencode is finishing its first-time setup (a few minutes, only once)...\n")
         deadline = self.clock() + OPENCODE_SETUP_WAIT_S
         while warmup_lock.busy(self.warmup_path) and self.clock() < deadline:
             if self.db.cancel_requested(jid):
@@ -249,49 +334,111 @@ class Runner:
         return True
 
     def _why_failed(self, rc: int, tail: TranscriptTail, log_path: Path, launched: str | None) -> str:
-        """A cause the user can act on, when there is one to tell; otherwise just the exit code."""
+        """A cause the user can act on, when there is one to tell; otherwise just the exit code.
+        Most urgent first: without credit or a valid key nothing else matters."""
         tail.poll(set(), self.clock())  # whatever was written right before it ended
-        if tail.blocked or log_says_filtered(log_path):
-            name = tail.blocked or tail.model or launched or "?"
-            providers = self.profiles.providers if self.profiles is not None else None
-            if providers is not None and "/" in name:  # as Settings names it, not as opencode does
-                name = providers.combo_name(*name.split("/", 1))
-            return err("model_blocked", model=name)
+        closing = log_cause(log_path)
+        found = dict(tail.errors)
+        if tail.blocked:
+            found["model_blocked"] = tail.blocked
+        if closing:
+            found.setdefault(closing, tail.model or launched or "?")
+        for cause in CAUSES:
+            if cause in found:
+                name = found[cause]
+                if name == "?":
+                    name = launched or "?"
+                providers = self.profiles.providers if self.profiles is not None else None
+                if providers is not None and "/" in name:  # as Settings names it, not as opencode does
+                    name = providers.combo_name(*name.split("/", 1))
+                return err(cause, model=name)
         return err("exit_code", code=rc)
 
     def run(self, job: dict) -> str:
         jid = job["id"]
         if job["action"] in MAINT_ACTIONS:
             return self.run_maintenance(job)
-        log_path = Path(job["log_path"])
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_dir = self._log_dir(job)
+        log_dir.mkdir(parents=True, exist_ok=True)
         env = clean_env()
-        if self.api_keys_path is not None:  # re-read fresh every launch: a web-side change needs no restart
-            env.update(apikeys.env_for_launch(self.api_keys_path))
+        pick = None
         if self.profiles is not None:
             try:  # the profile is re-read now: if it was removed or disabled, the job fails cleanly
-                env.update(self.profiles.env(job.get("profile"), job["action"], job.get("model")))
+                pick = self.profiles.pick(job.get("profile"), job["action"], job.get("model"))
             except (ProfileError, ProviderError) as e:
                 self.db.finish(jid, "failed", None, err("profile_unavailable", reason=e.code, name=job.get("profile") or ""))
                 return "failed"
-        apikeys.for_model(env, env.pop(ANTHROPIC_KEY_FROM, None))
+            env.update(pick.env)
         env[JOB_MARK] = mark = uuid.uuid4().hex
-        if not self._wait_for_opencode(jid, log_path):
-            self.db.finish(jid, "cancelled", None)
-            return "cancelled"
+        try:
+            log_fd, log_path = open_job_log(log_dir, jid)
+        except OSError:
+            self.db.finish(jid, "failed", None, err("launch_failed", detail="log"))
+            return "failed"
+        try:
+            if not self._wait_for_opencode(jid, log_fd):
+                self.db.finish(jid, "cancelled", None)
+                return "cancelled"
+            referenced: set[str] = set()
+            if self.opencode_gen is not None and not self._opencode_config(job, env, pick, log_fd, referenced):
+                return "failed"
+            return self._launch(job, env, mark, log_fd, log_path, self._keys_known(referenced))
+        finally:
+            os.close(log_fd)
+
+    def _opencode_config(self, job: dict, env: dict, pick, log_fd: int, referenced: set) -> bool:
+        """Write opencode's configuration just before the phase, point the phase at it and give it the one
+        key its provider needs. False (job already failed) if any of that cannot be done."""
+        jid = job["id"]
+        try:
+            cfg_path, cfg = self.opencode_gen()
+            providers = cfg.get("provider", {})
+            referenced.update(apikeys.REF_RE.findall(json.dumps(providers)))
+            oid = env.get("CODECOME_MODEL", "").partition("/")[0]
+            if oid and oid != "anthropic" and oid not in providers:
+                self.db.finish(jid, "failed", None, err("opencode_cfg_invalid"))
+                return False
+            if pick is not None and pick.provider:
+                plan = apikeys.plan(
+                    provider=pick.provider, kind=pick.kind, opencode_id=pick.opencode_id,
+                    entry=providers.get(pick.opencode_id, {}), has_api_key=pick.has_api_key,
+                    stored=apikeys.read_stored(self.api_keys_path) if self.api_keys_path is not None else {},
+                    environ=os.environ, auth=apikeys.read_auth(apikeys.auth_path()), profile_env=pick.env)
+                if plan.anthropic_ref:
+                    cfg_path, cfg = self.opencode_gen(anthropic_key_ref=True)
+                env.update(plan.env)
+                os.write(log_fd, f"keys: {plan.describe()}\n".encode())
+        except apikeys.KeyMissing as e:
+            os.write(log_fd, f"keys: none found for {e.params['provider']} ({e.params['variable']})\n".encode())
+            self.db.finish(jid, "failed", None, err(e.code, **e.params))
+            return False
+        except (OpencodeCfgError, ProviderError, OSError):
+            self.db.finish(jid, "failed", None, err("opencode_cfg_invalid"))
+            return False
+        env["OPENCODE_CONFIG"] = str(cfg_path)
+        return True
+
+    def _launch(self, job: dict, env: dict, mark: str, log_fd: int, log_path: Path,
+                keys: redact.Redactor) -> str:
+        jid = job["id"]
         # Taken before launch: nothing touches itemdb/ or runs/ between claim and here, so the
         # window still covers exactly this job, but measured with the filesystem's own clock.
         fs_since = fs_clock(self.root)
+        read_end, write_end = os.pipe2(os.O_CLOEXEC)
         try:
             argv = self.argv_builder(job["action"], job["finding"])
-            with open(log_path, "ab", buffering=0) as logf:
-                proc = subprocess.Popen(
-                    argv, cwd=self.root, stdin=subprocess.DEVNULL, stdout=logf,
-                    stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                )
+            proc = subprocess.Popen(
+                argv, cwd=self.root, stdin=subprocess.DEVNULL, stdout=write_end,
+                stderr=subprocess.STDOUT, env=env, start_new_session=True,
+            )
         except (OSError, ValueError) as e:
-            self.db.finish(jid, "failed", None, err("launch_failed", detail=str(e)))
+            os.close(read_end)
+            self.db.finish(jid, "failed", None, err("launch_failed", detail=keys.text(str(e))))
             return "failed"
+        finally:
+            os.close(write_end)
+        pump = redact.LogPump(read_end, log_fd, keys)  # the output reaches the log without the keys
+        pump.start()
 
         pgid = proc.pid
         sampler = ProcSampler(pgid)
@@ -334,12 +481,12 @@ class Runner:
                 state, params = "stopping", {}
             live = {
                 "t": now, "pid": pgid, "elapsed": round(now - started, 1),
-                "state": state, "params": params, "since_signal": round(age, 1),
+                "state": state, "params": _scrubbed(params, keys), "since_signal": round(age, 1),
                 "since_output": None if logtail.last_output_at is None else round(now - logtail.last_output_at, 1),
                 "last_line": logtail.last_line, "log_bytes": logtail.bytes,
                 "procs": s["procs"], "rss": s["rss"], "cpu_pct": s["cpu_pct"],
                 "io_bps": s["io_bps"], "cpu_hist": list(cpu_hist),
-                "agent": snap, "host": host_info(),
+                "agent": _scrubbed(snap, keys), "host": host_info(),
                 "beats": beat_summary(tail.beats or logtail.beats, now),
             }
             self.db.update_live(jid, live)
@@ -363,9 +510,14 @@ class Runner:
 
         self._killpg(pgid, signal.SIGKILL)  # leave no orphans from the group
         self._kill_marked(mark)             # nor from the sessions they opened
+        pump.join(10)
+        if pump.is_alive():
+            print(f"job {jid}: its output is still open, the log may be incomplete", file=sys.stderr, flush=True)
         # Partial output of failed or cancelled jobs counts too: it explains what is half done.
         since = fs_since if fs_since is not None else (job.get("started_at") or started)
         self.db.set_produced(jid, produced_files(self.root, since))
+        redact.scrub_tree(self.root, ("tmp", "itemdb", "runs"), since, keys,
+                          log=lambda m: os.write(log_fd, (m + "\n").encode()))
         if cancelled:
             status, error = "cancelled", None
         elif timed_out:

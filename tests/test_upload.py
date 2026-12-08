@@ -83,9 +83,9 @@ def test_full_upload_flow(env):
     assert put(c, zip_bytes({"a": b"1"})).json()["detail"]["code"] == "src_not_empty"
 
 
-def test_only_admins(env):
+def test_without_a_profile_nothing_is_uploaded(env):
     r = put(client("bob"), zip_bytes({"a": b"1"}))
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "upload_forbidden"
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "no_profile_assigned"
 
 
 def test_cross_origin_refused(env):

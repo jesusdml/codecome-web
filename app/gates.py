@@ -2,19 +2,17 @@
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """Launch gates (design doc D5, section 11): the server is the guardian, not only the UI.
 
-`tools/gate-check.py N [CC-ID]` has no machine-readable contract: the verdict is its exit code
-(0 = ready). Structured reasons come from the disk state computed by `audit.derive`; the gate's
-English text is kept only as untrusted "technical detail" (plain text, never HTML).
+The verdict is computed here from the workspace on disk, reimplementing CodeCome's
+`tools/phases/gates.py` for the keys the web launches (pinned in `codecome_gates.sha256`).
+The web never runs or imports anything from CodeCome's tree (AR-03): those files can be written by
+the agents. CodeCome's own `tools/gate-check.py` still runs, as the worker, inside `make phase-N`,
+and stays the authority. Wherever the two differ, this one is the stricter (no symlinks, size caps).
 """
 
 from __future__ import annotations
 
 import os
-import re
-import signal
 import stat
-import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,55 +21,141 @@ from typing import Callable
 from . import audit, phases
 from .itemdb import ItemDB
 from .jobs import ACTIVE, MAINT_ACTIONS, NEEDS_FINDING
-from .monitor import ANSI_RE
 
-ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TZ")
-CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-DETAIL_MAX = 4000
 # Reasons that block a launch on their own; the others (finding_*, job_active) are reported
 # by `JobDB.enqueue` with their existing status codes.
 BLOCKING = ("needs_phase", "gate_failed", "gate_unavailable", "finding_busy", "maintenance_running", "src_empty")
+NOTES_FOR_2 = ("target-profile.md", "attack-surface.md", "threat-model.md")  # CodeCome's REQUIRED_NOTES
+EVIDENCE_TEMPLATE_MARKERS = (  # literal, from CodeCome's tools/phases/gates.py
+    "Briefly summarize what this evidence proves or disproves.",
+    "Describe the validation method used.",
+    "command goes here",
+    "Describe what happened.",
+)
+WALK_MAX = 20_000        # entries looked at per tree: the agent controls these trees
+README_MAX = 256 * 1024  # bytes of an evidence README read to look for the template's text
 
 
 @dataclass(frozen=True)
 class GateResult:
     ok: bool
-    detail: str = ""
-    error: str | None = None  # None | "timeout" | "missing" | "failed_to_run"
+    detail: str = ""           # our own English text, shown as "technical detail"
+    error: str | None = None   # None | "failed_to_run" (could not look at the workspace)
+    check: str | None = None   # stable code of the failed check
 
 
-def clean(text: str) -> str:
-    """The gate output reflects files the agent wrote: strip escapes and control characters."""
-    return CTRL_RE.sub("", ANSI_RE.sub("", text)).strip()[:DETAIL_MAX]
+class TooBig(Exception):
+    """A walk hit WALK_MAX."""
 
 
-def _run(argv: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
-    """No shell, list of arguments, minimal environment, own process group so a timeout kills it all."""
-    env = {k: v for k, v in os.environ.items() if k in ENV_KEEP}
-    env.update({"NO_COLOR": "1", "PYTHONDONTWRITEBYTECODE": "1", "TERM": "dumb"})
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+def _real_dir(root: Path, *parts: str) -> Path | None:
+    """root/parts... if every component below root is a real directory (no symlink); else None."""
+    path = Path(root)
+    for part in parts:
+        path = path / part
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        proc.communicate()
-        raise
-    return proc.returncode, out.decode("utf-8", "replace")
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+    return path
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _has_regular_file(base: Path, skip: str) -> bool:
+    """A regular file somewhere under `base` whose name is not `skip`. Symlinks are never followed."""
+    pending, seen = [base], 0
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for e in entries:
+                seen += 1
+                if seen > WALK_MAX:
+                    raise TooBig
+                if e.is_dir(follow_symlinks=False):
+                    pending.append(e.path)
+                elif e.is_file(follow_symlinks=False) and e.name != skip:
+                    return True
+    return False
+
+
+def _readme_is_template(path: Path) -> bool:
+    """True if there is nothing meaningful: missing, not a plain file, not text, or still the template."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return True
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return True
+        data = f.read(README_MAX)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        if len(data) < README_MAX or e.start < len(data) - 4:  # not just a character cut by the cap
+            return True
+        text = data[:e.start].decode("utf-8")
+    return any(marker in text for marker in EVIDENCE_TEMPLATE_MARKERS)
+
+
+def _fail(check: str, detail: str) -> GateResult:
+    return GateResult(False, detail, check=check)
+
+
+def verdict(root: Path, key: str, finding: str | None, itemdb: ItemDB) -> GateResult:
+    """Pure function of the disk. `key` is one of the catalog's; `finding` is a validated id."""
+    try:
+        if key == "1":
+            src = _real_dir(root, "src")
+            if src is None or not _has_regular_file(src, skip=".gitkeep"):
+                return _fail("src_no_files", "src/ has no source files.")
+        elif key == "2":
+            notes = _real_dir(root, "itemdb", "notes")
+            missing = [n for n in NOTES_FOR_2 if notes is None or not _is_file(notes / n)]
+            if missing:
+                return _fail("notes_missing", "Missing reconnaissance notes: " + ", ".join(missing))
+        elif key in ("4", "5"):
+            return _finding_verdict(root, key, finding, itemdb)
+        elif key == "6":
+            if not itemdb.list_findings():
+                return _fail("no_findings", "No findings in any status.")
+        elif key != "3":  # phase 3 has no condition of its own
+            raise ValueError(f"unknown gate: {key}")
+    except TooBig:
+        return _fail("too_many_entries", "Too many files to check.")
+    return GateResult(True)
+
+
+def _finding_verdict(root: Path, key: str, finding: str | None, itemdb: ItemDB) -> GateResult:
+    # f.id comes from the file's name, never from its header: it is safe to build a path with it.
+    f = next((x for x in itemdb.list_findings() if x.id == finding), None)
+    if f is None:
+        return _fail("finding_not_found", f"{finding} was not found.")
+    needs = "PENDING" if key == "4" else "CONFIRMED"
+    if f.status != needs:
+        return _fail("finding_wrong_state", f"{f.id} is in {f.status}, not {needs}.")
+    if key == "5":
+        validation = f.meta.get("validation")
+        if not isinstance(validation, dict) or validation.get("status") != "CONFIRMED":
+            return _fail("validation_not_confirmed", f"{f.id}: validation.status is not CONFIRMED.")
+        evidence = _real_dir(root, "itemdb", "evidence", f.id)
+        if evidence is None or (not _has_regular_file(evidence, skip="README.md")
+                                and _readme_is_template(evidence / "README.md")):
+            return _fail("no_evidence", f"{f.id} has no evidence beyond the template.")
+    return GateResult(True)
 
 
 class GateRunner:
-    def __init__(self, root: Path, *, python: str | None = None, timeout: float = 20.0, ttl: float = 2.0,
-                 execute: Callable[[list[str], Path, float], tuple[int, str]] = _run,
+    def __init__(self, root: Path, *, ttl: float = 2.0, itemdb_factory: Callable[[Path], ItemDB] = ItemDB,
                  clock: Callable[[], float] = time.monotonic):
-        self.root = Path(root).resolve()  # the script path and cwd must not depend on the caller's cwd
-        self.python = python or sys.executable
-        self.timeout = timeout
+        self.root = Path(root).resolve()
         self.ttl = ttl
-        self._exec = execute
+        self._itemdb = itemdb_factory
         self._clock = clock
         self._cache: dict[tuple, tuple[float, GateResult]] = {}
 
@@ -82,44 +166,12 @@ class GateRunner:
         hit = self._cache.get(ck)
         if hit and self._clock() - hit[0] < (self.ttl if max_age is None else max_age):
             return hit[1]
-        script = self.root / "tools" / "gate-check.py"
-        if not script.is_file() or not self._trusted(script):
-            res = GateResult(False, error="missing")
-        else:
-            argv = [self.python, str(script), key] + ([finding] if finding else [])
-            try:
-                code, out = self._exec(argv, self.root, self.timeout)
-                res = GateResult(code == 0, clean(out))
-            except subprocess.TimeoutExpired:
-                res = GateResult(False, error="timeout")
-            except OSError:
-                res = GateResult(False, error="failed_to_run")
+        try:
+            res = verdict(self.root, key, finding, self._itemdb(self.root))
+        except (OSError, ValueError, RecursionError):  # cannot look: closed
+            res = GateResult(False, error="failed_to_run")
         self._cache[ck] = (self._clock(), res)
         return res
-
-    @staticmethod
-    def _trusted(script: Path) -> bool:
-        """Defence in depth against CC-0001: refuse a gate script the worker (which runs the
-        audited, potentially adversarial job code) could have planted or swapped - not a
-        symlink, not group/world-writable. This narrows but does not close the hole: the real
-        fix is to stop running workspace-writable code from the web process at all (see
-        docs/TODO.md).
-
-        Deliberately does NOT require a specific owner (root / the web user): a real install is
-        typically managed by a human admin account (git pull, etc.), not by a service account -
-        seen for real (2026-11-29) on a deployed instance, where the owner-only check broke every
-        gate until relaxed. The no-group/other-write check is what actually matters: it is what
-        keeps the worker's own uid (even when it shares a supplementary group with the file) from
-        writing to it, regardless of who owns it."""
-        try:
-            st = script.lstat()
-        except OSError:
-            return False
-        if stat.S_ISLNK(st.st_mode):
-            return False
-        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            return False
-        return True
 
 
 PLACEHOLDERS = (".gitkeep", ".keep")  # an "empty" src/ kept in git still counts as empty
@@ -190,5 +242,5 @@ def launch_reasons(action: str, finding: str | None, *, root: Path, jobs: list[d
         if g.error:
             reasons.append({"code": "gate_unavailable", "params": {"phase": key, "reason": g.error}})
         elif not g.ok:
-            reasons.append({"code": "gate_failed", "params": {"phase": key, "detail": g.detail}})
+            reasons.append({"code": "gate_failed", "params": {"phase": key, "check": g.check, "detail": g.detail}})
     return reasons

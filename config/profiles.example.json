@@ -6,8 +6,7 @@
       "enabled": true,
       "env": {
         "MOCKLLM_PORT": "18080",
-        "CODECOME_BUSY_STALL_TIMEOUT": "90",
-        "CODECOME_ALLOW_NO_SANDBOX": "1"
+        "CODECOME_BUSY_STALL_TIMEOUT": "90"
       },
       "phase_models": {
         "1": "mock/mockmodel",

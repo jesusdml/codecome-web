@@ -56,6 +56,8 @@ rm -f "$PREFIX"/{worker.py,requirements.txt,pyproject.toml,LICENSE,AGPL-LICENSE,
 if [ "$PURGE" = 1 ]; then
   echo "== configuration, data, archives, CA"
   rm -rf "$PREFIX/config" "$DATA" "$ARCHIVES" "$TLS_DIR"
+  rm -f /etc/codecome-web/opencode.local.json /etc/codecome-web/opencode.json.pre-ar02*   # AR-02: the administrator's file and the backup
+  [ -n "${M[WORKER_HOME]-}" ] && rm -rf "${M[WORKER_HOME]}/.codecome-web"
   rmdir "$(dirname "$TLS_DIR")" 2>/dev/null || true
   echo "== ACLs added by the installer"
   for e in ${M[ACLS]-}; do

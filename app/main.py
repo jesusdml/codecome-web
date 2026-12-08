@@ -26,16 +26,17 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .auth import COOKIE, SESSION_TTL, Auth
+from .auth import BAD_CODE, LOCKED, MFA_REQUIRED, OK, SESSION_TTL, Auth
 from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validate_id
 from .ledger import GROUPS, Ledger
 from .audit_view import build_audit, build_phase, models_used, project_name
+from . import detections
 from .docs import DocError, Docs, md_tree, read_safe
-from . import __version__, apikeys, archive_store, oneshot, updates, uploads
+from . import __version__, accounts, accounts_api, apikeys, archive_store, assigned, oneshot, updates, uploads
 from .archive import has_content
 from .project_cfg import ProjectNameError, clean_name as clean_project_name
 from .gates import BLOCKING, GateRunner, launch_reasons, src_has_code
-from .jobs import ACTIONS, FINAL, DuplicateJob, InvalidJob, JobDB, build_argv
+from .jobs import ACTIONS, COSTED_ACTIONS, DETECT_NEEDS, FINAL, DuplicateJob, InvalidJob, JobDB, build_argv
 from .profiles import Profiles, ProfileError
 from .providers import Providers, ProviderError
 from .settings import Settings, SettingsError, validate as validate_settings
@@ -62,7 +63,8 @@ settings = Settings(DATA_DIR / "settings.json")
 providers = Providers(Path(os.environ.get("CODECOME_PROVIDERS", BASE / "config" / "providers.json")))
 profiles = Profiles(Path(os.environ.get("CODECOME_PROFILES", BASE / "config" / "profiles.json")), settings, LANGS,
                     providers=providers)
-# Who may change Settings. Unset = any signed-in user (single-team install).
+# Administrators named by the installation (codecome-web.service). Until roles are managed from the
+# web, unset = any signed-in user (single-team install). See app/accounts.py.
 ADMINS = {u.strip() for u in os.environ.get("CODECOME_ADMINS", "").split(",") if u.strip()}
 LOG_DIR = DATA_DIR / "logs"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -128,7 +130,7 @@ async def security_headers(request: Request, call_next):
 
 
 def require_user(request: Request) -> str:
-    user = auth.read_token(request.cookies.get(COOKIE))
+    user = auth.read_token(request.cookies.get(auth.cookie))
     if not user:
         raise api_error(401, "not_authenticated")
     return user
@@ -137,6 +139,7 @@ def require_user(request: Request) -> str:
 class LoginBody(BaseModel):
     username: str = Field(max_length=64)
     password: str = Field(max_length=256)
+    code: str | None = Field(default=None, max_length=32)
 
 
 @app.get("/api/health")
@@ -147,29 +150,29 @@ def health():
 @app.post("/api/login")
 def login(body: LoginBody, request: Request, response: Response):
     ip = request.client.host if request.client else "?"
-    if auth.locked(ip, body.username):
-        raise api_error(429, "too_many_attempts")
-    if not auth.check_login(ip, body.username, body.password):
-        raise api_error(401, "bad_credentials")
+    result = auth.verify(ip, body.username, body.password, body.code)
+    if result != OK:
+        if result != MFA_REQUIRED:
+            accounts_api.log.warning("sign-in refused (%s): user=%r ip=%s", result, body.username, ip)
+        if result == LOCKED:
+            raise api_error(429, "too_many_attempts")
+        raise api_error(401, {MFA_REQUIRED: "mfa_required", BAD_CODE: "bad_code"}.get(result, "bad_credentials"))
     response.set_cookie(
-        COOKIE, auth.make_token(body.username), max_age=SESSION_TTL,
+        auth.cookie, auth.make_token(body.username), max_age=SESSION_TTL,
         httponly=True, samesite="strict", secure=auth.secure_cookie, path="/",
     )
+    accounts_api.log.warning("signed in: user=%s ip=%s", body.username, ip)
     return {"user": body.username}
 
 
 @app.post("/api/logout")
-def logout(response: Response):
-    response.delete_cookie(COOKIE, path="/")
+def logout(request: Request, response: Response):
+    auth.revoke(request.cookies.get(auth.cookie))
+    response.delete_cookie(auth.cookie, path="/", secure=auth.secure_cookie, httponly=True, samesite="strict")
     return {"ok": True}
 
 
 protected = APIRouter(prefix="/api", dependencies=[Depends(require_user)])
-
-
-@protected.get("/me")
-def me(user: str = Depends(require_user)):
-    return {"user": user}
 
 
 @protected.get("/findings")
@@ -228,6 +231,41 @@ def get_finding_md(finding_id: str):
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
 
+@protected.get("/findings/{finding_id}/detections")
+def get_detections(finding_id: str):
+    """The finding's detection rules and how their last writing went."""
+    try:
+        f = db.get_finding(finding_id)
+    except InvalidFindingId:
+        raise api_error(400, "invalid_finding_id")
+    except FindingNotFound:
+        raise api_error(404, "finding_not_found")
+    last = next(iter(jobs.list_jobs(None, action="detect", finding=f.id)), None)
+    job = None
+    if last:
+        job = {"id": last["id"], "status": last["status"], "finished_at": last["finished_at"],
+               "error": last["error"] if last["status"] == "failed" else None}
+    return {"allowed": f.status in DETECT_NEEDS, "job": job,
+            "result": detections.read_result(CODECOME_ROOT, f.id)}
+
+
+@protected.get("/findings/{finding_id}/detections/rules.yar")
+def get_detection_rules(finding_id: str):
+    try:
+        f = db.get_finding(finding_id)
+    except InvalidFindingId:
+        raise api_error(400, "invalid_finding_id")
+    except FindingNotFound:
+        raise api_error(404, "finding_not_found")
+    data = detections.rules_bytes(CODECOME_ROOT, f.id)
+    if data is None:
+        raise api_error(404, "detect_no_rules")
+    # Download only: written by a model, never rendered by the browser.
+    return Response(data, media_type="text/plain; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{f.id}.yar"',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
+
 @protected.get("/report")
 def get_report():
     try:
@@ -277,7 +315,48 @@ def get_recording(finding_id: str):
 
 
 def _can_edit(user: str) -> bool:
-    return not ADMINS or user in ADMINS
+    return accounts.is_admin(auth.store, user, ADMINS)
+
+
+def _mine(user: str) -> dict | None:
+    """For somebody who is not an administrator: their profile, what is wrong with it, and whether the
+    audit is the sample (which runs with Mock). None for administrators."""
+    if _can_edit(user):
+        return None
+    name = auth.store.profile(user)
+    return {"name": name, "problem": assigned.problem(profiles, name),
+            "sample": assigned.is_sample(CODECOME_ROOT, SAMPLE_DIR)}
+
+
+def _launch_choice(user: str, profile: str | None, model: str | None, own: bool | None = None) -> tuple[str, str | None]:
+    """Profile and model override of a launch. Which profile and model is an administrator's decision:
+    for the rest it is the profile they were given, whatever the request says. On the sample they also choose:
+    Mock, unless `own` asks for a real audit with that profile. `own` False is "I chose Mock": refused if
+    the audit is no longer the sample, rather than run with real models."""
+    mine = _mine(user)
+    if mine is None:
+        return profiles.resolve(profile), model
+    if mine["problem"]:
+        raise api_error(403, "no_profile_assigned")
+    if profile is not None and profile != mine["name"]:
+        raise api_error(403, "profile_forbidden")
+    if model is not None:  # CC-0006: a crafted request, the page never sends one
+        raise api_error(403, "model_forbidden")
+    if own is False and not mine["sample"]:
+        raise api_error(409, "sample_changed")
+    return mine["name"], assigned.MOCK_MODEL if mine["sample"] and not own else None
+
+
+def _as_seen_by(user: str, prof: dict) -> dict:
+    """The profiles as they apply to this person: theirs as the active one, Mock picks on the sample."""
+    mine = _mine(user)
+    if mine is None or mine["problem"]:
+        return prof
+    entries = prof["profiles"]
+    if mine["sample"]:
+        entries = [{**p, "phase_models": {k: assigned.MOCK_MODEL for k in p["phase_models"]}}
+                   if p["name"] == mine["name"] else p for p in entries]
+    return {**prof, "default": mine["name"], "profiles": entries}
 
 
 @protected.get("/settings")
@@ -292,7 +371,15 @@ def get_settings(user: str = Depends(require_user)):
     provider_status = _api_key_status(provider_key_names) if provider_key_names else {}
     providers_view = [{**p, "api_key": provider_status.get(apikeys.provider_key_name(p["id"]), {"set": False})}
                       if p["kind"] != "mock" else p for p in providers_raw]
-    return {**view, "version": __version__, "providers": providers_view, "enabled_models": providers.enabled_models(),
+    if not _can_edit(user):  # no addresses, no key hints: only whether there is one
+        providers_view = [{**{k: v for k, v in p.items() if k not in ("base_url", "api_key")},
+                           **({"api_key": {"set": p["api_key"]["set"]}} if "api_key" in p else {})}
+                          for p in providers_view]
+    mine = _mine(user)
+    if mine:
+        seen = _as_seen_by(user, {"default": view["default_profile"], "profiles": view["profiles"]})
+        view = {"default_profile": seen["default"], "profiles": seen["profiles"]}
+    return {**view, "my_profile": mine, "can_upload": mine is None or not mine["problem"], "version": __version__, "providers": providers_view, "enabled_models": providers.enabled_models(),
             "langs": list(LANGS), "default_lang": profiles.default_lang() or "en",
             "can_edit": _can_edit(user), "updated_by": raw.get("updated_by"), "updated_at": raw.get("updated_at"),
             "src_empty": not src_has_code(CODECOME_ROOT), "upload_max_mb": UPLOAD_MAX // (1024 * 1024),
@@ -399,8 +486,9 @@ def delete_api_key(key_name: str, user: str = Depends(require_user)):
 
 
 def _upload_allowed(user: str) -> None:
-    if not _can_edit(user):
-        raise api_error(403, "upload_forbidden")
+    mine = _mine(user)
+    if mine and mine["problem"]:
+        raise api_error(403, "no_profile_assigned")
     if src_has_code(CODECOME_ROOT):
         raise api_error(409, "src_not_empty")
     active = next((j for j in jobs.list_jobs(None) if j["status"] in ("queued", "running")), None)
@@ -421,6 +509,17 @@ async def put_upload(request: Request, user: str = Depends(require_user)):
         raise api_error(e.status, e.code, **e.params)
     uploads.clear(UPLOADS_DIR, keep=upload_id)  # only one pending upload at a time
     return {"id": upload_id, "size": size}
+
+
+@protected.get("/sample.zip")
+def download_sample():
+    """The sample's source, to look at it and then upload it to audit it with a real model."""
+    try:
+        raw = uploads.sample_zip(SAMPLE_DIR)
+    except uploads.UploadError as e:
+        raise api_error(e.status, e.code, **e.params)
+    return Response(raw, media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="codecome-sample.zip"'})
 
 
 @protected.post("/upload/sample", dependencies=[Depends(same_origin)], status_code=201)
@@ -597,24 +696,15 @@ class JobBody(BaseModel):
     finding: str | None = Field(default=None, max_length=16)
     profile: str | None = Field(default=None, max_length=60)  # app/profiles.py NAME_RE
     model: str | None = Field(default=None, max_length=141)  # a "provider_id/model" combo, never a raw CODECOME_MODEL
+    own: bool | None = None  # on the sample: True = one's own profile, False = Mock; not sent elsewhere
 
 
 @protected.post("/jobs", dependencies=[Depends(same_origin)], status_code=201)
 def create_job(body: JobBody, user: str = Depends(require_user)):
     try:
-        # The profile is an admin decision (Settings). Auditors always launch with the active one.
-        if body.profile is not None and not _can_edit(user) and body.profile != profiles.resolve(None):
-            raise api_error(403, "profile_forbidden")
-        profile = profiles.resolve(body.profile)
-        # CC-0006: the model is also an admin decision (README: "models ... are admin decisions;
-        # the server enforces it, not only the UI"). The SPA never sends `model`; a non-admin
-        # supplying one is a crafted request, not a UI path, so it is refused outright (no
-        # "matches the default" exception, unlike profile: there is no single "active" model to
-        # compare against once per-phase overrides exist).
-        if body.model is not None and not _can_edit(user):
-            raise api_error(403, "model_forbidden")
+        profile, chosen = _launch_choice(user, body.profile, body.model, body.own)
         build_argv(body.action, body.finding)  # validates action and id before anything runs
-        model = profiles.check_model(body.model, body.action)
+        model = profiles.check_model(chosen, body.action)
         profiles.env(profile, body.action, model)  # every phase needs its own model, chosen and available
         # D5: the UI is not the only guardian. Structural problems that `enqueue` already reports with
         # their own codes (wrong finding state, duplicate) pass through; the rest blocks here.
@@ -641,6 +731,33 @@ def create_job(body: JobBody, user: str = Depends(require_user)):
         raise api_error(400, e.code, **e.params)
     except (InvalidJob, InvalidFindingId) as e:
         raise api_error(400, getattr(e, "code", "invalid_finding_id"), **getattr(e, "params", {}))
+    return {"id": job_id}
+
+
+class DetectBody(BaseModel):
+    profile: str | None = Field(default=None, max_length=24)
+    model: str | None = Field(default=None, max_length=105)
+    own: bool | None = None
+
+
+@protected.post("/findings/{finding_id}/detect", dependencies=[Depends(same_origin)], status_code=201)
+def create_detection(finding_id: str, body: DetectBody, user: str = Depends(require_user)):
+    """Queues the writing and testing of detection rules for a proven finding (app/detect.py). It spends
+    model money, like a phase, and profile and model are admin decisions here too."""
+    try:
+        profile, chosen = _launch_choice(user, body.profile, body.model, body.own)
+        model = profiles.check_model(chosen, "phase-5")
+        if db.get_finding(finding_id).status not in DETECT_NEEDS:
+            raise api_error(409, "detect_finding_state")
+        job_id = jobs.enqueue_maintenance("detect", user, finding=finding_id, profile=profile, model=model)
+    except InvalidFindingId:
+        raise api_error(400, "invalid_finding_id")
+    except FindingNotFound:
+        raise api_error(404, "finding_not_found")
+    except DuplicateJob as e:
+        raise api_error(409, e.code, **e.params)
+    except ProfileError as e:
+        raise api_error(400, e.code, **e.params)
     return {"id": job_id}
 
 
@@ -747,6 +864,13 @@ def put_profile(name: str, body: ProfileBody, user: str = Depends(require_user))
             if missing:  # checked before renaming: nothing is saved half-way
                 raise ProfileError("profile_incomplete", name=name, phases=", ".join(missing))
             profiles.rename_profile(name, body.new_name, user)
+            old = name
+            if any(auth.store.profile(n) == old for n in auth.store.users):
+                try:
+                    auth.change(lambda raw: accounts.rename_profile(raw, old, body.new_name))
+                except (accounts.Refused, OSError) as e:  # both files or neither
+                    profiles.rename_profile(body.new_name, old, user)
+                    raise api_error(500, e.code if isinstance(e, accounts.Refused) else "users_not_saved")
             name = body.new_name
         profiles.write_profile(name, enabled=body.enabled, phase_models=body.phase_models)
     except ProfileError as e:
@@ -1093,15 +1217,30 @@ def get_audit_models():
     return models_used(jobs.list_jobs(None), prof, providers.combo_name)
 
 
+def _block_launches(node, reason: dict) -> None:
+    if isinstance(node, dict):
+        if isinstance(node.get("launch"), dict):
+            node["launch"] = {"allowed": False, "reasons": [reason]}
+        for v in node.values():
+            _block_launches(v, reason)
+    elif isinstance(node, list):
+        for v in node:
+            _block_launches(v, reason)
+
+
 @protected.get("/audit")
-def get_audit():
+def get_audit(user: str = Depends(require_user)):
     try:
-        prof = profiles.public()
+        prof = _as_seen_by(user, profiles.public())
+        mine = _mine(user)
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
-    return build_audit(root=CODECOME_ROOT, jobs=jobs.list_jobs(None), itemdb=db, gates=gates, marks=jobs.marks(),
+    view = build_audit(root=CODECOME_ROOT, jobs=jobs.list_jobs(None), itemdb=db, gates=gates, marks=jobs.marks(),
                        worker=jobs.worker_state(), profiles={**prof, "models": providers.enabled_models(),
                                                        "provider_ids": providers.opencode_names()})
+    if mine and mine["problem"]:
+        _block_launches(view, {"code": "no_profile_assigned", "params": {}})
+    return view
 
 
 @protected.get("/phases/{key}")
@@ -1121,7 +1260,7 @@ def get_usage(project: str | None = Query(None, max_length=200), since: float | 
     other audits' spending stays in the ledger, it just is not this audit's)."""
     if group not in GROUPS:
         raise api_error(400, "invalid_group")
-    ids = [j["id"] for j in jobs.list_jobs(None) if j["action"] in ACTIONS] if scope == "current" else None
+    ids = [j["id"] for j in jobs.list_jobs(None) if j["action"] in COSTED_ACTIONS] if scope == "current" else None
     return ledger.usage(project=project, since=since, until=until, group=group, real=real,
                         price_as=price_as, include_synthetic=synthetic, job_ids=ids, local_ids=providers.local_ids())
 
@@ -1187,6 +1326,8 @@ def _log_file(job: dict) -> Path | None:
 async def _log_stream(request: Request, job_id: int, offset: int):
     dec = codecs.getincrementaldecoder("utf-8")("replace")
     while not await request.is_disconnected():
+        if not auth.read_token(request.cookies.get(auth.cookie)):
+            return  # signed out or revoked while the log was open
         job = jobs.get(job_id)  # state first, then the file: if it has finished, the log is complete
         if not job:
             return
@@ -1221,6 +1362,11 @@ async def job_log(job_id: int, request: Request, offset: int = Query(default=0, 
 
 
 app.include_router(protected)
+app.include_router(accounts_api.build(get_auth=lambda: auth, get_unit=lambda: ADMINS,
+                                      api_error=api_error, require_user=require_user,
+                                      profile_names=lambda: [p["name"] for p in profiles.public()["profiles"]
+                                                             if p["enabled"]],
+                                      profile_problem=lambda name: assigned.problem(profiles, name)))
 
 
 

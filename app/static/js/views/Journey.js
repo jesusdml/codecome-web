@@ -6,7 +6,7 @@ import { api, post } from "/static/js/api.js";
 import { t, has } from "/static/js/i18n.js";
 import { usePoll } from "/static/js/poll.js";
 import { secs, chip, phaseName, profileName, launchError } from "/static/js/format.js";
-import { setProfiles, selectedProfile, ModelPick, pickedModel, modelLabel, comboName, isLocal, needsModel, phasesWithoutModel, ProfileNotice } from "/static/js/profiles.js";
+import { setProfiles, setSample, onSample, shownProfile, selectedProfile, ModelPick, pickedModel, modelLabel, comboName, isLocal, isMock, needsModel, phasesWithoutModel, ProfileNotice } from "/static/js/profiles.js";
 import { Log } from "/static/js/views/Jobs.js";
 import { reasonText as liveText, LSTATE } from "/static/js/format.js";
 import { Dashboard } from "/static/js/components/Charts.js";
@@ -16,6 +16,7 @@ import { PhaseEndNotice } from "/static/js/components/PhaseEndNotice.js";
 import { AuditDialog, loadSample } from "/static/js/components/AuditActions.js";
 import { Term } from "/static/js/components/PageHero.js";
 import { ModelAsk } from "/static/js/components/ModelAsk.js";
+import { SampleAsk } from "/static/js/components/SampleAsk.js";
 
 // Naming the next phase in the phase-end notice's text only exists for the straight 1->2->3
 // chain: phase 3's next step is the 4·5 matrix (finding-scoped, no single phase to name) and
@@ -61,15 +62,30 @@ function Blocked({ reasons }) {
   </div>`;
 }
 
+// The question before a launch: Mock or one's profile on the sample, else which model.
+function Asking({ ask, onClose }) {
+  if (!ask.sample) return html`<${ModelAsk} ask=${ask} onClose=${onClose} />`;
+  const run = async own => {
+    try { await post("/api/jobs", { action: ask.action, finding: ask.finding, own }); }
+    catch (e) { throw new Error(launchError(e)); }
+  };
+  return html`<${SampleAsk} title=${t("model.ask_title", { phase: ask.title })} warn=${ask.warn} profile=${ask.profile} run=${run} onClose=${onClose} />`;
+}
+
 async function launch(action, finding, key, repeat, setMsg, failed, ask) {
   const model = pickedModel(key);
+  if (onSample()) {
+    ask({ sample: true, action, finding, warn: repeat ? t(`phase.${key}.repeat`) : null, profile: selectedProfile(), title: finding ? `${title(key)} · ${finding}` : title(key) });
+    return;
+  }
   if (failed || needsModel(key)) {
     ask({ action, finding, phase: key, title: finding ? `${title(key)} · ${finding}` : title(key),
           profile: selectedProfile(), current: model, failed });
     return;
   }
-  let q = t("jobs.confirm_launch", { phase: finding ? `${title(key)} · ${finding}` : title(key), profile: profileName(selectedProfile()) });
-  if (model) q += "\n" + t("model.label") + ": " + modelLabel(model);
+  const phase = finding ? `${title(key)} · ${finding}` : title(key);
+  let q = isMock(model) ? t("jobs.confirm_mock", { phase }) : t("jobs.confirm_launch", { phase, profile: shownProfile() });
+  if (model && !isMock(model)) q += "\n" + t("model.label") + ": " + modelLabel(model);
   if (model && isLocal(model)) q += "\n\n⚠ " + t("settings.local_warn");
   if (repeat) q = t(`phase.${key}.repeat`) + "\n\n" + q;
   if (!confirm(q)) return;
@@ -125,7 +141,7 @@ function Actions({ p, primary }) {
     ${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued") &&
       html` <a class="small" href=${"#/job/" + p.last_run.job}>${t("card.view_job")} ›</a>`}
     ${msg && html`<div class="c-bad small">${msg}</div>`}
-    ${ask && html`<${ModelAsk} ask=${ask} onClose=${() => setAsk(null)} />`}
+    ${ask && html`<${Asking} ask=${ask} onClose=${() => setAsk(null)} />`}
   </div>`;
 }
 
@@ -137,6 +153,11 @@ function Steps({ steps }) {
   </li>`)}</ol>`;
 }
 
+// Next to a "Done" whose latest run did not end well, so the card and its notice agree.
+const LAST = { failed: "card.last_failed", cancelled: "card.last_cancelled", interrupted: "card.last_interrupted" };
+const lastFailed = (what, job) => what && job
+  && html` <a class="plain" href=${"#/job/" + job} title=${"#" + job}>${chip(t(LAST[what]), "warn")}</a>`;
+
 function Card({ p, primary }) {
   return html`<section class=${"card st-" + p.status}>
     <${JourneyDot} status=${p.status} isPrimary=${primary} />
@@ -144,7 +165,7 @@ function Card({ p, primary }) {
       <${ModelPick} phase=${p.key} used=${p.last_run && p.last_run.model}
         locked=${p.last_run && (p.last_run.status === "running" || p.last_run.status === "queued")}
         when=${p.status === "done" ? "repeat" : "launch"} />
-      ${statusChip(p.status)}</header>
+      ${statusChip(p.status)}${lastFailed(p.last_failed, p.last_run && p.last_run.job)}</header>
     <${PhaseEndNotice} p=${p} title=${title(p.key)} isLast=${p.key === "6"}
       nextTitle=${NEXT_SIMPLE[p.key] && title(NEXT_SIMPLE[p.key])} />
     ${p.last_run && p.last_run.status === "running" && html`<${LiveLine} run=${p.last_run} showStop=${false} />`}
@@ -163,7 +184,7 @@ function Cell({ row, k }) {
   const [msg, setMsg] = useState(""), [asking, setAsking] = useState(false), [ask, setAsk] = useState(null);
   const c = row["p" + k];
   if (c.status === "done")  // opens the job that produced it, to review before the next phase
-    return c.job ? html`<a class="plain" href=${"#/job/" + c.job} title=${"#" + c.job}>${statusChip("done")}</a>` : html`${statusChip("done")}`;
+    return c.job ? html`<a class="plain" href=${"#/job/" + c.job} title=${"#" + c.job}>${statusChip("done")}</a>${lastFailed(c.last_failed, c.job)}` : html`${statusChip("done")}`;
   if (c.status === "running" || c.status === "queued")
     return html`${statusChip(c.status)} <a class="small" href=${"#/job/" + c.job}>#${c.job}</a>
       <${EmergencyStop} job=${c.job} compact=${true} />`;
@@ -184,7 +205,7 @@ function Cell({ row, k }) {
     ${asking && html`<${AssumeDialog} id=${row.id} phase=${k} phaseName=${title(k)} onClose=${() => setAsking(false)} />`}`;
   if (c.launch.allowed)
     return html`<button class="btn small" onClick=${() => launch("phase-" + k, row.id, k, false, setMsg, c.status === "failed", setAsk)}><${Icon} name="play" /> ${t("card.launch")}</button>${assume}
-      ${ask && html`<${ModelAsk} ask=${ask} onClose=${() => setAsk(null)} />`}
+      ${ask && html`<${Asking} ask=${ask} onClose=${() => setAsk(null)} />`}
       ${msg && html`<div class="c-bad small">${msg}</div>`}`;
   // A blocked cell only says why when it is not simply "not this finding's turn".
   const r = c.launch.reasons[0];
@@ -251,7 +272,7 @@ function Hero({ d }) {
       <h1 class=${d.project ? "" : "untitled"}>${d.project || t("hero.untitled")}</h1>
       <p class="lede"><${NextBanner} next=${d.next} inline=${true} /></p>
       <div class="meta"><span><b>${done}/${total}</b> ${t("hero.phases_done")}</span>
-        <span title=${t("settings.active_profile_hint")}>${t("settings.active_profile")}: <b>${profileName(selectedProfile())}</b></span></div>
+        <span title=${t("settings.active_profile_hint")}>${t("settings.active_profile")}: <b>${shownProfile()}</b></span></div>
     </div>
     <${PhaseTerminal} phases=${d.phases} project=${d.project} active=${d.active} />
   </section>`;
@@ -271,6 +292,8 @@ function NextBanner({ next, inline }) {
   </div>`;
 }
 
+const SampleLink = () => html`<a href="/api/sample.zip" download>${t("sample.download")}</a>`;
+
 // No audit yet (src/ empty): the header itself is the first step, where a newcomer lands (user,
 // 2026-12-01), not a card in Settings. Upload opens a dialog; the sample project loads right away.
 function StartHero({ st, onDone, onUpload }) {
@@ -285,17 +308,20 @@ function StartHero({ st, onDone, onUpload }) {
       <span class="eyebrow">${t("start.eyebrow")}</span>
       <h1>${t("start.title")}</h1>
       <p class="lede">${t("start.lede")}</p>
-      ${st.can_edit ? html`<div class="heroactions">
+      ${st.can_upload ? html`<div class="heroactions">
         <button class="btn primary" disabled=${busy} onClick=${onUpload}><${Icon} name="upload" /> ${t("upload.title")}</button>
         <button class="btn ondark" disabled=${busy} onClick=${sample}><${Icon} name="box" /> ${t("upload.sample_btn")}</button>
       </div>
+      <p class="small"><${SampleLink} /> ${t("sample.download_hint")}</p>
       ${busy && html`<p class="small">${t("upload.extracting")}</p>`}
       ${bad && html`<p class="small c-bad">${bad}</p>`}`
-      : html`<p class="small">${t("upload.admin_only")}</p>`}
+      : html`<p class="small">${t("profile.ask_admin")}</p>`}
     </div>
     <${Term} title="~/codecome" cmd="ls src/" lines=${[[t("start.term_empty"), "tc-dim"]]} />
   </section>`;
 }
+
+const MINE = { none: "profile.none", missing: "profile.unusable", disabled: "profile.unusable", incomplete: "profile.unusable" };
 
 export function Journey() {
   const { data: st, reload: reloadSt } = usePoll(() => api("/api/settings"), 5000);  // is there an audit at all?
@@ -308,11 +334,18 @@ export function Journey() {
   const [upload, setUpload] = useState(false);
   if (error && !d) return html`<p class="c-bad">${error.message}</p>`;
   if (!d) return html`<p class="mut">…</p>`;
+  setSample(st && st.my_profile && st.my_profile.sample && !st.my_profile.problem);
   const by = Object.fromEntries(d.phases.map(p => [p.key, p]));
   const primaryKey = d.next.code === "launch_phase" ? d.next.params.phase : null;
   return html`<div class="journey">
     ${upload && st && html`<${AuditDialog} kind="upload" d=${st} onClose=${done => { setUpload(false); if (done) { reloadSt(); reload(); } }} />`}
-    <${ProfileNotice} name=${d.profiles.default} phases=${phasesWithoutModel()} link=${true} />
+    ${st && st.my_profile
+      ? st.my_profile.problem
+        ? html`<div class="notice n-bad" role="alert"><div class="notice-body"><b>${t(MINE[st.my_profile.problem])}</b>
+            <div class="small">${t("profile.ask_admin")}</div></div></div>`
+        : html`<p class="small mut">${st.my_profile.sample ? html`${t("profile.mine_sample")} <${SampleLink} />`
+            : t("profile.mine", { name: profileName(st.my_profile.name) })}</p>`
+      : html`<${ProfileNotice} name=${d.profiles.default} phases=${phasesWithoutModel()} link=${true} />`}
     ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} onUpload=${() => setUpload(true)} />` : html`<${Hero} d=${d} />`}
     <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
     ${!(st && st.src_empty) && html`<${Dashboard} matrix=${d.matrix} />`}

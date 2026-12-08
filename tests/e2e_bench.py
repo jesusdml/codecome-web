@@ -62,8 +62,26 @@ class FakeModel(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         model = body.get("model")
-        self.server.seen.append({"path": self.path, "model": model, "key": self._key()})
+        ran_tool = any(m.get("role") == "tool" for m in body.get("messages", []) if isinstance(m, dict))
+        self.server.seen.append({"path": self.path, "model": model, "key": self._key(), "tool_result": ran_tool,
+                                 "body": raw.decode("utf-8", "replace")})
         time.sleep(self.server.delay)
+        if self.server.refusal:
+            status, error = self.server.refusal
+            out = json.dumps({"type": "error", "error": error}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            return self.wfile.write(out)
+        if self.server.command and body.get("tools") and not ran_tool and not self.path.endswith("/messages"):
+            base = {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": model}
+            call = {"index": 0, "id": "call_1", "type": "function", "function": {
+                "name": "bash", "arguments": json.dumps({"command": self.server.command, "description": "look"})}}
+            chunks = [{**base, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": None}]},
+                      {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]
+            out = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return self._send(out.encode(), "text/event-stream")
         if self.path.endswith("/messages"):
             usage = {"input_tokens": 10, "output_tokens": 2}
             events = [
@@ -104,7 +122,9 @@ class Bench:
         self._prepare_codecome(Path(codecome))
         self.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
         self.fake.seen = []
+        self.fake.command = None  # a shell command the model asks opencode to run, once
         self.fake.finish = "stop"  # "content_filter": the provider blocks the answer
+        self.fake.refusal = None  # (status, error object): the provider rejects every request
         self.fake.delay = 0.0  # raised by a test that needs a phase to stay running
         threading.Thread(target=self.fake.serve_forever, daemon=True).start()
         self.fake_url = f"http://127.0.0.1:{self.fake.server_address[1]}/v1"
@@ -131,13 +151,14 @@ class Bench:
         (self.root / "src" / "app.py").write_text("import os\nos.system(input())\n")
 
     def _prepare_config(self) -> None:
-        """As the installer leaves it: the three example files, untouched."""
+        """As the installer leaves it: the example files, untouched. What opencode reads is written by the
+        worker (AR-02); the only manual entry is the bench's own: Anthropic's built-in provider pointed at the fake."""
         self.cfg.mkdir(parents=True)
-        for name in ("providers", "profiles", "opencode"):
+        for name in ("providers", "profiles"):
             shutil.copy(REPO / "config" / f"{name}.example.json", self.cfg / f"{name}.json")
-        oc = json.loads((self.cfg / "opencode.json").read_text())
-        oc["provider"]["anthropic"] = {"options": {"baseURL": self.anthropic_url}}  # bench only
-        (self.cfg / "opencode.json").write_text(json.dumps(oc, indent=2))
+        local = self.cfg / "opencode.local.json"
+        local.write_text(json.dumps({"provider": {"anthropic": {"options": {"baseURL": self.anthropic_url}}}}, indent=2))
+        local.chmod(0o644)  # bench only
 
     def _env(self) -> dict:
         home = self.base / "home"
@@ -152,7 +173,7 @@ class Bench:
             "CODECOME_ARCHIVES": str(self.base / "archives"),
             "CODECOME_COOKIE_SECURE": "0",
             "CODECOME_ALLOW_NO_SANDBOX": "1",
-            "OPENCODE_CONFIG": str(self.cfg / "opencode.json"),
+            "CODECOME_OPENCODE_LOCAL": str(self.cfg / "opencode.local.json"),
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_PURE": "1",  # no external plugins: their dependencies would be fetched

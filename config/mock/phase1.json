@@ -2046,6 +2046,83 @@
      "type": "done"
     }
    ]
+  },
+  {
+   "match": "codecome web: detection rules",
+   "script": [
+    {
+     "type": "usage",
+     "prompt_tokens": 9000
+    },
+    {
+     "type": "sleep",
+     "seconds": 3
+    },
+    {
+     "type": "text",
+     "content": "```json\n{\"applies\": true, \"reason\": \"Mock rule written by the test LLM; not from a real model.\", \"samples\": [\"request.txt\", \"exploits/poc-request.txt\"]}\n```\n```yara\nrule mock_cc_0001\n{\n  strings:\n    $request = \"GET /user?name=' OR '1'='1 HTTP/1.1\"\n  condition:\n    $request\n}\n```",
+     "tokens_per_second": 200
+    },
+    {
+     "type": "done"
+    }
+   ],
+   "per_finding": {
+    "CC-0001": [
+     {
+      "type": "usage",
+      "prompt_tokens": 9000
+     },
+     {
+      "type": "sleep",
+      "seconds": 3
+     },
+     {
+      "type": "text",
+      "content": "```json\n{\"applies\": true, \"reason\": \"Mock rule written by the test LLM; not from a real model.\", \"samples\": [\"request.txt\", \"exploits/poc-request.txt\"]}\n```\n```yara\nrule mock_cc_0001\n{\n  strings:\n    $request = \"GET /user?name=' OR '1'='1 HTTP/1.1\"\n  condition:\n    $request\n}\n```",
+      "tokens_per_second": 200
+     },
+     {
+      "type": "done"
+     }
+    ],
+    "CC-0002": [
+     {
+      "type": "usage",
+      "prompt_tokens": 9000
+     },
+     {
+      "type": "sleep",
+      "seconds": 3
+     },
+     {
+      "type": "text",
+      "content": "```json\n{\"applies\": true, \"reason\": \"Mock rule written by the test LLM; not from a real model.\", \"samples\": [\"request.txt\", \"exploits/poc-request.txt\"]}\n```\n```yara\nrule mock_cc_0002\n{\n  strings:\n    $request = \"GET /ping?host=127.0.0.1;id HTTP/1.1\"\n  condition:\n    $request\n}\n```",
+      "tokens_per_second": 200
+     },
+     {
+      "type": "done"
+     }
+    ],
+    "CC-0003": [
+     {
+      "type": "usage",
+      "prompt_tokens": 9000
+     },
+     {
+      "type": "sleep",
+      "seconds": 3
+     },
+     {
+      "type": "text",
+      "content": "```json\n{\"applies\": true, \"reason\": \"Mock rule written by the test LLM; not from a real model.\", \"samples\": [\"request.txt\", \"exploits/poc-request.txt\"]}\n```\n```yara\nrule mock_cc_0003\n{\n  strings:\n    $request = \"GET /file?name=../app.py HTTP/1.1\"\n  condition:\n    $request\n}\n```",
+      "tokens_per_second": 200
+     },
+     {
+      "type": "done"
+     }
+    ]
+   }
   }
  ],
  "default": [

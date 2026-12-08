@@ -136,7 +136,7 @@ export function UploadCard({ d, onDone, bare }) {
   const [pct, setPct] = useState(0), [ok, setOk] = useState(""), [bad, setBad] = useState(""), [over, setOver] = useState(false);
   const busy = stage === "sending" || stage === "extracting";
   // after a successful upload src/ is no longer empty: that is not something to warn about
-  const blocked = !d.can_edit ? t("upload.admin_only") : !d.src_empty && stage !== "done" ? t("upload.empty_src") : "";
+  const blocked = !d.can_upload ? t("profile.ask_admin") : !d.src_empty && stage !== "done" ? t("upload.empty_src") : "";
   const off = !!blocked || busy;
   const pick = f => {
     setBad(""); setOk(""); setFile(null);

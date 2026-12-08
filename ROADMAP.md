@@ -29,18 +29,23 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   another provider; what a run used is shown and kept; a rescue offers its profile back.
 - **v1.2.5** — A refused phase says why; opencode is set up in the background while installing;
   emptying and archiving also remove the copies of the code kept by CodeCome and opencode.
+- **v1.3** — Accounts and access: users managed from the web, a profile per user, optional two-step
+  sign-in and sessions the server can end; Settings reorganised by zones; each phase receives only the
+  key of its provider; failed phases say why; first detection rules (YARA) for proven findings; on the
+  sample project, choose Mock or your profile at each launch.
 
 ## Still planned — Administration
 
 - **Admin view** for what still needs a shell:
   - upload the definitive TLS certificate (cert + chain + key): checked (key matches, covers the
     host, not expired) before swapping it in, never locking the admin out;
-  - web users and administrators, model prices;
+  - model prices;
   - trigger a local Ollama model's own setup step (e.g. a tag with a larger context window).
+- **CI actions** of the project to current versions.
 - **Totals across all audits** for administrators: cost, tokens, cache savings and machine time of
   the current, archived and discarded audits, per project and per month.
 
-## v1.3 — From proof to vaccine
+## v1.4 — From proof to vaccine
 
 A proven vulnerability comes with a **temporary shield** while it is being fixed.
 
@@ -58,7 +63,7 @@ A proven vulnerability comes with a **temporary shield** while it is being fixed
   read-only deploy key or token, stored write-only. The audited commit is recorded and shown in the
   report.
 
-## v1.4 — Automatic containment
+## v1.5 — Automatic containment
 
 - **Send a validated signature to a SOAR**, starting with **Torq**: a generic outgoing webhook with
   Torq as the first template (the same mechanism can serve Tines, XSOAR or Splunk SOAR), so a
@@ -72,7 +77,7 @@ A proven vulnerability comes with a **temporary shield** while it is being fixed
 - **Traceability:** every send is recorded (who, when, rule version, the SOAR's answer) and shows in
   the report as "temporary mitigation deployed".
 
-## v1.5 — Plans and automation
+## v1.6 — Plans and automation
 
 - **One engine for "launch 1 → 3" and "automate 4 · 5":** an ordered list of steps the worker takes
   one by one, each checked (gates, launch reasons) when it is about to run; a failure or a model
@@ -105,5 +110,5 @@ A proven vulnerability comes with a **temporary shield** while it is being fixed
 
 - Other distributions (dnf) and a Docker Compose install.
 - Section 4 of "How it works" (the web's own architecture and security boundaries).
-- If CodeCome adds detection signatures as a phase of its own, v1.3's web-side generation steps
+- If CodeCome adds detection signatures as a phase of its own, v1.4's web-side generation steps
   aside in favour of it.

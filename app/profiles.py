@@ -13,6 +13,8 @@ it no longer has its own `kind`/`base_url`/`provider_id`/model catalog, which no
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import json
 import os
 import tempfile
@@ -27,6 +29,7 @@ from .providers import ID_RE, MODEL_NAME_RE
 # needs to type by a strict convention). Trailing space/dot is still refused below, same as there.
 NAME_RE = re.compile(r"^[\w][\w .\-]{0,59}$")
 ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+MOCK_PORT = "18080"  # codecome-mock.service listens here (deploy/templates)
 ENV_PREFIXES = ("CODECOME_", "OPENCODE_", "MOCKLLM_", "OLLAMA_")
 MAX_VALUE = 512
 PHASE_KEYS = ("1", "2", "3", "4", "5", "6")
@@ -52,8 +55,28 @@ def _check_env(env, name: str) -> dict:
     return dict(env)
 
 
-# Not a setting: tells the runner which stored key an Anthropic pick needs (apikeys.for_model).
-ANTHROPIC_KEY_FROM = "CODECOME_ANTHROPIC_KEY_NAME"
+# What a profile may hand to a phase (AR-02). profiles.json is written by the web, and what it names
+# here reaches processes that run as the worker: a name like OPENCODE_CONFIG_CONTENT or
+# CODECOME_CODEQL_BIN would be code, and a MOCKLLM_PORT such as "1@host:80/x#" would turn the mock's
+# address into another host. Whatever else a file holds is kept as it is but never passed on.
+_PORT = r"(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+PROFILE_ENV = {
+    "CODECOME_BUSY_STALL_TIMEOUT": re.compile(r"[1-9][0-9]{0,5}"),
+    "MOCKLLM_PORT": re.compile(_PORT),
+}
+
+
+def launch_env(env: dict) -> tuple[dict[str, str], list[str]]:
+    """(what may be passed on, the names left out)."""
+    ok, left = {}, []
+    for k, v in env.items():
+        if k in PROFILE_ENV and PROFILE_ENV[k].fullmatch(str(v)):
+            ok[k] = v
+        elif k != "CODECOME_MODEL":  # that one is the phase's own pick, handled apart
+            left.append(k)
+    return ok, left
+
+
 LEGACY_COMBOS = {"mock/mock": "mock/mockmodel"}  # the mock's model id was wrong in 1.2 development builds
 
 
@@ -90,6 +113,14 @@ def _validate(data) -> dict:
         raise ProfileError("profiles_invalid", reason="default")
     return {"default": default, "profiles": out}
 
+
+@dataclass(frozen=True)
+class Pick:
+    env: dict
+    provider: str      # Settings id
+    kind: str          # local | anthropic | mock
+    opencode_id: str
+    has_api_key: bool
 
 class Profiles:
     def __init__(self, path: Path, settings=None, langs: tuple[str, ...] = ("en", "es"), providers=None):
@@ -308,26 +339,43 @@ class Profiles:
             self._write(_validate(d))
         return moved
 
+    def ignored_env(self) -> list[str]:
+        """'profile: NAME' for every variable a profile holds that is not passed on (for the worker's log)."""
+        out = []
+        for pname, p in self._read()["profiles"].items():
+            seen = set()
+            for env in (p["env"], *p["phase_env"].values()):
+                seen.update(launch_env(env)[1])
+            out.extend(f"{pname}: {k}" for k in sorted(seen))
+        return out
+
     def env(self, name: str | None, action: str | None = None, model: str | None = None) -> dict[str, str]:
+        return self.pick(name, action, model).env
+
+    def pick(self, name: str | None, action: str | None = None, model: str | None = None) -> Pick:
+        """What a job runs with: its variables, and the provider whose key it needs (apikeys.plan)."""
         d = self._read()
         p = d["profiles"][self.resolve(name)]
-        out = dict(p["env"])
+        out = launch_env(p["env"])[0]
         phase = (action or "").removeprefix("phase-")
         if phase:
-            out.update(p["phase_env"].get(phase, {}))
+            out.update(launch_env(p["phase_env"].get(phase, {}))[0])
         out.pop("CODECOME_MODEL", None)  # a model only ever comes from the phase's own assignment
         combo = model if model is not None else p["phase_models"].get(phase)
         if phase and combo is None:  # never let CodeCome pick one: it takes the last session's
             raise ProfileError("phase_without_model", name=name or d["default"], phases=phase)
+        picked = ("", "", "", False)
         if combo is not None:  # the job's own pick wins over the profile's per-phase default
             combo = LEGACY_COMBOS.get(combo, combo)
             self.check_model(combo, action or "")
             pid, _, mname = combo.partition("/")
             out["CODECOME_MODEL"] = self.providers.model_id(pid, mname)
             kind = self.providers.kind(pid)
+            if kind == "mock":  # no Docker is asked of the demo; for a real model that is the admin's call (worker.env)
+                out["CODECOME_ALLOW_NO_SANDBOX"] = "1"
+                out.setdefault("MOCKLLM_PORT", MOCK_PORT)  # profiles made in the web carry no variables
             if kind in STALL_TIMEOUT:  # CodeCome's own default (180 s) gives up on a slow model
                 out.setdefault("CODECOME_BUSY_STALL_TIMEOUT", STALL_TIMEOUT[kind])
-            key = self.providers.anthropic_key_name(pid)
-            if key:
-                out[ANTHROPIC_KEY_FROM] = key
-        return out
+            has_key = bool(self.providers.snapshot()["providers"].get(pid, {}).get("has_api_key"))
+            picked = (pid, kind, out["CODECOME_MODEL"].partition("/")[0], has_key)
+        return Pick(out, *picked)

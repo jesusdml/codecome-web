@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
+import hashlib
 import re
 from pathlib import Path
 
@@ -15,7 +16,8 @@ def test_ui_page_and_static_files_are_public_and_typed():
     r = c.get("/ui")
     assert r.status_code == 200 and '<script type="module" src="/static/js/app.js">' in r.text
     for path, ctype in (("/static/js/app.js", "javascript"), ("/static/style.css", "text/css"),
-                        ("/static/vendor/preact-htm.js", "javascript")):
+                        ("/static/vendor/preact-htm.js", "javascript"),
+                        ("/static/vendor/qrcode-generator.js", "javascript")):
         r = c.get(path)
         assert r.status_code == 200 and ctype in r.headers["content-type"], path
     assert c.get("/static/nope.js").status_code == 404
@@ -48,10 +50,14 @@ def test_modules_use_no_inline_style_attributes_or_eval():
 
 
 def test_vendored_library_matches_its_recorded_hash():
-    import hashlib
     rec = (STATIC / "vendor" / "VERSIONS.md").read_text(encoding="utf-8")
     sha = hashlib.sha256((STATIC / "vendor" / "preact-htm.js").read_bytes()).hexdigest()
     assert sha in rec
+
+
+def test_vendored_qr_library_matches_its_recorded_hash():
+    sha = hashlib.sha256((STATIC / "vendor" / "qrcode-generator.js").read_bytes()).hexdigest()
+    assert sha in (STATIC / "vendor" / "VERSIONS.md").read_text(encoding="utf-8")
 
 
 def test_every_named_import_between_modules_exists():

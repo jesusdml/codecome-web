@@ -61,7 +61,9 @@ def test_dynamic_key_families_are_complete():
 
 def test_every_error_code_raised_by_the_server_has_a_translation():
     codes = set()
-    codes |= set(re.findall(r'api_error\(\d+, "(\w+)"', PY["main.py"]))
+    codes |= set(re.findall(r'api_error\(\d+, "(\w+)"', PY["main.py"] + PY["accounts_api.py"]))
+    codes |= set(re.findall(r'Refused\("(\w+)"', PY["accounts.py"] + PY["accounts_api.py"]))
+    codes |= {"mfa_required", "bad_code", "reauth_failed", "use_account_page", "cannot_demote_self", "cannot_delete_self"}
     codes |= set(re.findall(r'(?:InvalidJob|DuplicateJob)\("(\w+)"', PY["jobs.py"]))
     codes |= set(re.findall(r'\berr\("(\w+)"', PY["jobs.py"] + PY["runner.py"]))
     codes |= set(re.findall(r'ProfileError\("(\w+)"', PY["profiles.py"]))

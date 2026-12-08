@@ -12,9 +12,9 @@ Anthropic accounts with different keys) - each gets its own id and its own model
 The "mock" provider is fixed and built in: never created, renamed, or deleted through this
 module's write paths, so a demo always has one.
 
-Lives in config/providers.json, a sibling of profiles.json and opencode.json. For a "local"
-provider, config/opencode.json also needs a matching entry (app/opencode_cfg.py) before `opencode`
-itself knows the endpoint exists - same second-registry gap LYNX-ALPHA's context fix hit by hand.
+Lives in config/providers.json, a sibling of profiles.json. This module only records DATA: for a "local"
+provider `opencode` needs an entry of its own before it knows the endpoint exists, and the worker (not
+the web) writes that file from this one, right before each phase (app/opencode_cfg.py generate, AR-02).
 """
 from __future__ import annotations
 
@@ -38,6 +38,9 @@ LABEL_RE_MAX = 60
 KINDS = ("local", "anthropic", "mock")
 BASE_URL_RE = re.compile(r"^https?://[^\s]{1,250}$")
 MOCK_ID = "mock"
+CONTEXT_MIN, CONTEXT_MAX = 1024, 2_000_000  # what a local model may be told it can hold (ProviderModelBody)
+# opencode keeps these two ids for itself: a local provider is never recorded under them
+RESERVED_OPENCODE_IDS = ("anthropic", "test")
 # A provider's own colour (user, 2026-11-30: picked at creation, not hashed from the id - with
 # only a handful of real providers a hash collides, defeating the whole point of a quick visual
 # read). Closed list, not a free hex value: matches the `.ptint-<colour>` classes in style.css,
@@ -86,7 +89,11 @@ def _check_model(name, m, *, kind: str) -> dict:
     label = m.get("label", str(name)[:LABEL_RE_MAX])  # a model name may be longer than a label
     if not isinstance(label, str) or len(label) > LABEL_RE_MAX:
         raise ProviderError("providers_invalid", reason="model_label", name=str(name))
-    return {"label": label, "enabled": bool(m.get("enabled", True))}
+    out = {"label": label, "enabled": bool(m.get("enabled", True))}
+    ctx = m.get("context")  # only local models have one; a bad value in the file is left out, not an error
+    if kind == "local" and type(ctx) is int and CONTEXT_MIN <= ctx <= CONTEXT_MAX:
+        out["context"] = ctx
+    return out
 
 
 def _validate(data) -> dict:
@@ -115,6 +122,10 @@ def _validate(data) -> dict:
         opencode_provider_id = ANTHROPIC_OPENCODE_PROVIDER_ID if kind == "anthropic" else p.get("opencode_provider_id")
         if opencode_provider_id is not None and not isinstance(opencode_provider_id, str):
             raise ProviderError("providers_invalid", reason="opencode_provider_id", name=str(pid))
+        if kind == "mock":
+            opencode_provider_id = MOCK_OPENCODE_PROVIDER_ID  # the mock is always opencode's "test"
+        elif kind == "local" and opencode_provider_id in RESERVED_OPENCODE_IDS:
+            opencode_provider_id = None  # a local provider cannot pose as another one in the cost ledger
         color = p.get("color")
         if color not in COLORS:
             color = COLORS[0]  # never-set/invalid: a sane default, not an error (backward compat)
@@ -144,6 +155,10 @@ class Providers:
             if isinstance(e, ProviderError):
                 raise
             raise ProviderError("providers_invalid", reason="unreadable")
+
+    def snapshot(self) -> dict:
+        """The validated file, as the worker needs it to write opencode's configuration."""
+        return self._read()
 
     def admin_view(self) -> dict:
         """For the Settings page: every provider (enabled or not model-wise), id + models kept."""
@@ -222,6 +237,13 @@ class Providers:
             raise ProviderError("providers_invalid", reason="kind", name=provider_id)
         if kind == "local" and base_url is not None and not BASE_URL_RE.match(base_url):
             raise ProviderError("providers_invalid", reason="base_url", name=provider_id)
+        # opencode replaces {env:X} and {file:X} wherever they appear in its configuration: a name or an
+        # address carrying braces could read a file into a URL (AR-02). Refused when written; the
+        # worker leaves such an entry out if an old file has one.
+        if kind == "local" and re.search("[{}]", base_url or ""):
+            raise ProviderError("providers_invalid", reason="base_url", name=provider_id)
+        if re.search("[{}]", label or ""):
+            raise ProviderError("providers_invalid", reason="label", name=provider_id)
         if color is not None and color not in COLORS:
             raise ProviderError("providers_invalid", reason="color", name=provider_id)
         d = self._read()
@@ -246,32 +268,28 @@ class Providers:
                                        "has_api_key": has_api_key, "opencode_provider_id": opencode_provider_id,
                                        "color": color if color is not None else existing.get("color", COLORS[0])}
         self._write(_validate(d))
-        old = existing.get("opencode_provider_id")
-        if old and old != opencode_provider_id:
-            self._forget_opencode(old, d)
-        self.sync_opencode(provider_id)  # a changed address may mean a different entry in opencode's file
         return {"opencode_provider_id": opencode_provider_id}
 
     def _register(self, d: dict, provider_id: str, *, base_url: str, label: str, has_api_key: bool) -> str:
-        """Write (or re-write) a local provider's entry in opencode's file; returns its id there. The id
-        is never one another provider uses: two similar names must not share an address or a key."""
-        from . import apikeys, opencode_cfg
+        """The id a local provider has in opencode's file (the worker writes the entry, see opencode_cfg). It is
+        never one another provider uses: two similar names must not share an address or a key. A manual entry
+        of the administrator for the very same address is reused, unless this provider brings a key of its own."""
+        from . import opencode_cfg
+        if not has_api_key:
+            local = opencode_cfg.load_local(opencode_cfg.local_path(), log=lambda _m: None)["provider"]
+            for oid, entry in local.items():
+                if (entry.get("options") or {}).get("baseURL") == base_url and oid not in RESERVED_OPENCODE_IDS:
+                    return oid
         taken = {p.get("opencode_provider_id") for pid, p in d["providers"].items() if pid != provider_id}
         own = (d["providers"].get(provider_id) or {}).get("opencode_provider_id") or ""
         if opencode_cfg.PROVIDER_ID_RE.match(own) and own not in taken:
-            slug = own.removeprefix("ccw-")
-        else:
-            base = slug = _opencode_slug(provider_id)
-            n = 1
-            while opencode_cfg.provider_id_for(slug) in taken:
-                n += 1
-                slug = f"{base}-{n}"
-        try:
-            return opencode_cfg.write_provider(
-                self._opencode_path(), slug, base_url=base_url, label=label,
-                api_key_env=apikeys.provider_key_name(provider_id) if has_api_key else None)
-        except opencode_cfg.OpencodeCfgError as e:
-            raise ProviderError(e.code, name=provider_id)
+            return own
+        base = slug = _opencode_slug(provider_id)
+        n = 1
+        while opencode_cfg.provider_id_for(slug) in taken:
+            n += 1
+            slug = f"{base}-{n}"
+        return opencode_cfg.provider_id_for(slug)
 
     def _unshare(self, d: dict) -> None:
         """Up to 1.2.3 two providers could end up with one entry of ours in opencode's file, so one of
@@ -286,11 +304,8 @@ class Providers:
                 continue
             for pid in pids:  # the last one keeps the id and gets the entry re-written as its own
                 p = d["providers"][pid]
-                try:
-                    p["opencode_provider_id"] = self._register(d, pid, base_url=p["base_url"], label=p["label"],
-                                                               has_api_key=p["has_api_key"])
-                except (ProviderError, OSError):
-                    return
+                p["opencode_provider_id"] = self._register(d, pid, base_url=p["base_url"], label=p["label"],
+                                                           has_api_key=p["has_api_key"])
             self._write(_validate(d))
 
     def forget_api_key(self, provider_id: str) -> None:
@@ -304,35 +319,22 @@ class Providers:
             p["opencode_provider_id"] = self._register(d, provider_id, base_url=p["base_url"], label=p["label"],
                                                        has_api_key=False)
         self._write(_validate(d))
-        self.sync_opencode(provider_id)
 
-    def sync_opencode(self, provider_id: str | None = None) -> list[str]:
-        """Make sure opencode's file lists every model of our local providers, adding only what is
-        missing (installations from 1.2.2 or earlier listed none). Returns "provider/model" added."""
-        from . import opencode_cfg
-        added = []
+    def normalize_ids(self) -> list[str]:
+        """Give every local provider that has an address and models, and no id yet, the id it will have in
+        opencode's file, and give providers that ended up sharing one their own again (installations before
+        1.2.4 could). Only writes this file, and only if something changed. Returns lines for the worker's log."""
         d = self._read()
+        before = json.dumps(d, sort_keys=True)
         self._unshare(d)
         for pid, p in d["providers"].items():  # never saved from Settings (a sample): not registered yet
-            if (p["kind"] == "local" and p["base_url"] and not p["opencode_provider_id"] and p["models"]
-                    and provider_id in (None, pid)):
-                try:
-                    p["opencode_provider_id"] = self._register(d, pid, base_url=p["base_url"], label=p["label"],
-                                                               has_api_key=p["has_api_key"])
-                except (ProviderError, OSError):
-                    continue
-                self._write(_validate(d))
-        for pid, p in d["providers"].items():
-            oc = p["opencode_provider_id"]
-            if p["kind"] != "local" or not oc or provider_id not in (None, pid):
-                continue
-            for model in p["models"]:
-                try:
-                    if opencode_cfg.add_model(self._opencode_path(), oc, model):
-                        added.append(f"{oc}/{model}")
-                except (opencode_cfg.OpencodeCfgError, OSError):
-                    return added  # an unreadable file: leave it alone
-        return added
+            if p["kind"] == "local" and p["base_url"] and not p["opencode_provider_id"] and p["models"]:
+                p["opencode_provider_id"] = self._register(d, pid, base_url=p["base_url"], label=p["label"],
+                                                           has_api_key=p["has_api_key"])
+        if json.dumps(d, sort_keys=True) == before:
+            return []
+        self._write(_validate(d))
+        return ["providers.json: opencode ids assigned"]
 
     def set_model(self, provider_id: str, model: str, *, label: str | None = None,
                  enabled: bool = True, context: int | None = None) -> None:
@@ -342,21 +344,21 @@ class Providers:
         if provider_id not in d["providers"]:
             raise ProviderError("provider_not_found", name=provider_id)
         existing = d["providers"][provider_id]["models"].get(model, {})
-        d["providers"][provider_id]["models"][model] = {
+        if context is not None and not (type(context) is int and CONTEXT_MIN <= context <= CONTEXT_MAX):
+            raise ProviderError("providers_invalid", reason="model_context", name=model)
+        entry = {
             "label": label if label is not None else existing.get("label", model[:LABEL_RE_MAX]),
             "enabled": enabled,
         }
+        keep = context if context is not None else existing.get("context")  # omitted = keep what it had
+        if keep is not None:
+            entry["context"] = keep
+        d["providers"][provider_id]["models"][model] = entry
         clean = _validate(d)
         p = clean["providers"][provider_id]
         if p["kind"] == "local" and p["base_url"] and not p["opencode_provider_id"]:
             p["opencode_provider_id"] = self._register(clean, provider_id, base_url=p["base_url"],
                                                        label=p["label"], has_api_key=p["has_api_key"])
-        if p["kind"] == "local" and p["opencode_provider_id"]:  # first: no model that opencode refuses
-            from . import opencode_cfg
-            try:
-                opencode_cfg.add_model(self._opencode_path(), p["opencode_provider_id"], model, context)
-            except (opencode_cfg.OpencodeCfgError, OSError):
-                raise ProviderError("opencode_cfg_invalid", name=provider_id)
         self._write(clean)
 
     def remove_model(self, provider_id: str, model: str) -> bool:
@@ -367,13 +369,6 @@ class Providers:
             return False
         del d["providers"][provider_id]["models"][model]
         self._write(_validate(d))
-        oc = d["providers"][provider_id].get("opencode_provider_id")
-        if oc:
-            from . import opencode_cfg
-            try:
-                opencode_cfg.remove_model(self._opencode_path(), oc, model)
-            except (opencode_cfg.OpencodeCfgError, OSError):
-                pass  # an extra entry does no harm
         return True
 
     def delete_provider(self, provider_id: str) -> None:
@@ -382,32 +377,8 @@ class Providers:
         d = self._read()
         if provider_id not in d["providers"]:
             raise ProviderError("provider_not_found", name=provider_id)
-        opencode_provider_id = d["providers"][provider_id].get("opencode_provider_id")
         del d["providers"][provider_id]
         self._write(_validate(d))
-        if opencode_provider_id:  # the ACTUAL id used at creation - never recomputed, which could
-            self._forget_opencode(opencode_provider_id, d)  # drift if a hand-written entry was reused
-
-    def _forget_opencode(self, opencode_provider_id: str, d: dict) -> None:
-        """Drop an entry of ours from opencode's file once no provider uses it."""
-        if any(p.get("opencode_provider_id") == opencode_provider_id for p in d["providers"].values()):
-            return
-        from . import opencode_cfg
-        try:
-            opencode_cfg.remove_provider(self._opencode_path(), opencode_provider_id)
-        except (opencode_cfg.OpencodeCfgError, OSError):
-            pass  # a stray opencode.json entry is not worth failing over
-
-    def anthropic_key_name(self, provider_id: str) -> str | None:
-        """The name under which the web stored this provider's key, if it is an Anthropic one."""
-        p = self._read()["providers"].get(provider_id)
-        if not p or p["kind"] != "anthropic":
-            return None
-        from . import apikeys
-        return apikeys.provider_key_name(provider_id)
-
-    def _opencode_path(self) -> Path:
-        return self.path.with_name("opencode.json")
 
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

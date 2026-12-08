@@ -256,8 +256,8 @@ def test_set_api_key_writes_the_worker_file_and_reports_only_a_mask(tmp_path, db
     assert job["status"] == "done"
     assert job["result"] == {"name": "ANTHROPIC_API_KEY", "masked": "…1234", "set_at": job["result"]["set_at"]}
     assert "sk-ant-abcd1234" not in open(tmp_path / "logs" / f"{job['id']}.log").read()
-    from app.apikeys import env_for_launch
-    assert env_for_launch(p) == {"ANTHROPIC_API_KEY": "sk-ant-abcd1234"}
+    from app.apikeys import read_stored
+    assert read_stored(p) == {"ANTHROPIC_API_KEY": "sk-ant-abcd1234"}
 
 
 def test_set_api_key_without_a_value_fails_cleanly(tmp_path, db):
@@ -275,18 +275,27 @@ def test_delete_api_key_removes_it(tmp_path, db):
     run_api_key(tmp_path, db, "set_api_key", value="sk-ant-xyz", api_keys_path=p)
     job = run_api_key(tmp_path, db, "delete_api_key", api_keys_path=p)
     assert job["status"] == "done" and job["result"] == {"name": "ANTHROPIC_API_KEY", "deleted": True}
-    from app.apikeys import env_for_launch
-    assert env_for_launch(p) == {}
+    from app.apikeys import read_stored
+    assert read_stored(p) == {}
 
 
-def test_runner_passes_api_keys_to_the_phase_job_env(tmp_path, db):
-    # Fresh at every launch: a key set without restarting the worker reaches the next job anyway.
-    p = tmp_path / "api_keys.env"
+def test_runner_hands_a_phase_only_the_key_of_its_provider(tmp_path, db):
+    # Fresh at every launch (a key set without restarting reaches the next job) and one provider's only (R8).
     from app.apikeys import set_key
+    from app.profiles import Pick
+    p = tmp_path / "api_keys.env"
     set_key(p, "ANTHROPIC_API_KEY", "sk-ant-live")
+    set_key(p, "CCW_LAB_API_KEY", "lab-secret-key")
+    profiles = type("P", (), {"providers": None, "pick": lambda self, *a: Pick(
+        {"CODECOME_MODEL": "ccw-lab/m"}, "Lab", "local", "ccw-lab", True)})()
+    entry = {"options": {"apiKey": "{env:CCW_LAB_API_KEY}"}}
+    gen = lambda **kw: (tmp_path / "oc.json", {"provider": {"ccw-lab": entry}})  # noqa: E731
+
     def fake_argv(action, finding):
-        return ["python3", "-c", "import os,sys; sys.stdout.write(os.environ.get('ANTHROPIC_API_KEY','?'))"]
+        return ["python3", "-c", "import os; print(os.environ.get('CCW_LAB_API_KEY'), os.environ.get('ANTHROPIC_API_KEY'))"]
     jid = db.enqueue("phase-1", None, "ana", ItemDB(FIX))
-    Runner(db, tmp_path, argv_builder=fake_argv, api_keys_path=p).run(db.claim_next(tmp_path / "logs"))
-    out = (tmp_path / "logs" / f"{jid}.log").read_bytes()
-    assert out == b"sk-ant-live"
+    Runner(db, tmp_path, argv_builder=fake_argv, api_keys_path=p, profiles=profiles,
+           opencode_gen=gen).run(db.claim_next(tmp_path / "logs"))
+    out = (tmp_path / "logs" / f"{jid}.log").read_text()
+    assert "keys: Lab (ccw-lab): key from settings (CCW_LAB_API_KEY)" in out
+    assert "[redacted:CCW_LAB_API_KEY] None" in out and "lab-secret-key" not in out

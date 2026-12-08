@@ -42,6 +42,12 @@ def _passing_gates(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_opencode_credentials(tmp_path_factory, monkeypatch):
+    """The worker reads opencode's auth.json (R8): a test must never see the one of whoever runs it."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("xdg")))
+
+
+@pytest.fixture(autouse=True)
 def _code_present(request, monkeypatch):
     """Most tests build bare workspaces without src/: pretend the code is there, except in the
     tests that check the empty-src rule itself (marked `real_src`)."""

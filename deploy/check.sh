@@ -34,13 +34,14 @@ fi
 if [ "$TTY" = 1 ] && [ -z "${NO_COLOR-}" ]; then G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' D=$'\033[2m' Z=$'\033[0m'
 else G="" R="" Y="" D="" Z=""; fi
 
-OUT=$(mktemp); PID=""; FAILED=0; WARNED=0
+OUT=$(mktemp); PID=""; FAILED=0; WARNED=0; PENDING=0
 cleanup() { [ -z "$PID" ] || kill -TERM "$PID" 2>/dev/null; rm -f "$OUT"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 # check "Label" function "what to look at if it fails" ["warning"] ["advice if it fails"]
-# The function returns 0 (fine), 2 (works, with a caveat) or anything else (broken); what it prints
+# The function returns 0 (fine), 2 (works, with a caveat), 3 (still going on by itself: not a problem)
+# or anything else (broken); what it prints
 # is the detail, except lines starting with "@ ", which say which stage it is in. The warning and the
 # advice are shown only where they matter: in a virtual machine, or once it has proved slow.
 slow() { [ -n "$VM" ] || [ $((SECONDS - $1)) -ge "$SLOW_AFTER" ]; }
@@ -67,13 +68,14 @@ check() {
   case $rc in
     0) color=$G mark=$OK ;;
     2) color=$Y mark=$WARN; WARNED=$((WARNED + 1)) ;;
+    3) color=$D mark=$DOTS; PENDING=1 ;;
     *) color=$R mark=$BAD; FAILED=$((FAILED + 1)) ;;
   esac
   first=$(grep -v '^@ ' "$OUT" | head -n 1)
   printf ' %s%s%s %-14s %s\n' "$color" "$mark" "$Z" "$label" "$first"
   if [ "$rc" != 0 ]; then
     grep -v '^@ ' "$OUT" | tail -n +2 | sed 's/^/      /'
-    if [ "$rc" != 2 ]; then
+    if [ "$rc" != 2 ] && [ "$rc" != 3 ]; then
       printf '      -> %s\n' "$hint"
       if [ -n "$advice" ] && slow "$start"; then printf '      -> %s\n' "$advice"; fi
     fi
@@ -132,9 +134,14 @@ check_codecome() {
   as "${M[WORKER_USER]}" test -w "$c/itemdb" || bad+=("${M[WORKER_USER]} cannot write in $c/itemdb")
   as "${M[WEB_USER]}" test -r "$c/itemdb" || bad+=("${M[WEB_USER]} cannot read $c/itemdb")
   [ ! -e "$c/codecome.yml" ] || as "${M[WORKER_USER]}" test -w "$c/codecome.yml" || bad+=("${M[WORKER_USER]} cannot write codecome.yml")
-  if [ ! -f "$c/tools/gate-check.py" ]; then bad+=("$c/tools/gate-check.py is missing")
-  elif [ -n "$(find "$c/tools/gate-check.py" -perm /022)" ]; then bad+=("gate-check.py is group/world writable: the web will not run it"); fi
+  [ -f "$c/tools/gate-check.py" ] || bad+=("$c/tools/gate-check.py is missing")
   [ ${#bad[@]} = 0 ] || { echo "problems in $c"; printf '%s\n' "${bad[@]}"; return 1; }
+  # AR-03: the web checks launch conditions itself; warn when CodeCome's own gates are not the ones it copied.
+  if ! (cd "$c" && sha256sum --quiet --status -c "$PREFIX/app/codecome_gates.sha256"); then
+    echo "CodeCome's gates differ from the ones this web was written against (phases still run CodeCome's own)"
+    echo "compare: sudo -u ${M[WORKER_USER]} $PREFIX/.venv/bin/python $PREFIX/tools/gate_parity.py $c"
+    return 2
+  fi
   echo "$c: permissions and setup in order"
 }
 
@@ -150,17 +157,65 @@ check_opencode() {  # ends in exec: a Ctrl+C here must reach opencode, not only 
   command -v opencode >/dev/null || { echo "not installed: no phase can run without it"; return 1; }
   # --no-wait (the installer): the first-time setup it started goes on by itself.
   local n=20  # on a machine that already had opencode it takes seconds: worth waiting that little
+  if [ -n "$NO_WAIT" ] && systemctl is-active --quiet codecome-opencode-warmup; then echo "@ normal, carries on in the background"; fi
   while [ -n "$NO_WAIT" ] && [ "$n" -gt 0 ] && systemctl is-active --quiet codecome-opencode-warmup; do sleep 1; n=$((n - 1)); done
   if [ -n "$NO_WAIT" ] && systemctl is-active --quiet codecome-opencode-warmup; then
-    echo "still being set up in the background (a few minutes, only once)"
-    echo "the first phase waits for it; to see how it ended: sudo $PREFIX/deploy/check.sh"
-    return 2
+    echo "finishing its one-time setup in the background: this is normal, nothing to do"
+    echo "it can take a few minutes; to see how it ended: sudo $PREFIX/deploy/check.sh"
+    return 3
   fi
   # The environment of the worker's jobs, not root's.
   exec runuser -u "${M[WORKER_USER]}" -- env -i HOME="${M[WORKER_HOME]}" USER="${M[WORKER_USER]}" LANG=C.UTF-8 TERM=dumb \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    OPENCODE_CONFIG="$PREFIX/config/opencode.json" OPENCODE_ENABLE_EXA=1 MOCKLLM_PORT="$MOCK_PORT" \
+    OPENCODE_ENABLE_EXA=1 MOCKLLM_PORT="$MOCK_PORT" \
     "$PREFIX/.venv/bin/python" -I "$PREFIX/tools/opencode_warmup.py" "${M[CODECOME]}"
+}
+
+check_opencode_cfg() {  # AR-02: what opencode reads is written by the worker; the administrator's file is root's
+  local eff="${M[WORKER_HOME]}/.codecome-web/opencode.json" loc=/etc/codecome-web/opencode.local.json
+  [ -f "$eff" ] || { echo "$eff does not exist yet: start the worker (systemctl restart codecome-worker)"; return 1; }
+  [ "$(stat -c %U "$eff")" = "${M[WORKER_USER]}" ] || { echo "$eff is not the worker's: delete it and restart the worker"; return 1; }
+  [ -e "$PREFIX/config/opencode.json" ] && { echo "$PREFIX/config/opencode.json is left over (the web must not write it): run $PREFIX/deploy/migrate-opencode-cfg.py"; return 2; }
+  if [ -e "$loc" ]; then
+    [ "$(stat -c %U "$loc")" = root ] && [ -z "$(find "$loc" -perm /022 2>/dev/null)" ] \
+      || { echo "$loc must belong to root and not be writable by others"; return 1; }
+  fi
+  echo "generated by the worker; your own entries: $loc"
+}
+
+check_keys() {  # R8: where each model of the default profile takes its key from (names, never values)
+  local wh=${M[WORKER_HOME]} out rc=0
+  out=$(systemd-run --quiet --wait --pipe --uid="${M[WORKER_USER]}" -p EnvironmentFile=-"$wh/worker.env" \
+    --setenv=HOME="$wh" --setenv=CODECOME_PROFILES="$PREFIX/config/profiles.json" --setenv=CODECOME_DATA="${M[DATA]}" \
+    "$PREFIX/.venv/bin/python" "$PREFIX/worker.py" --key-plan 2>&1) || rc=$?
+  echo "$out"
+  # A key written in opencode's own files reaches every phase: nothing here can narrow it.
+  local f
+  for f in "$wh/.config/opencode/opencode.json" "${M[CODECOME]}/opencode.json"; do
+    if [ -f "$f" ] && grep -oE '"apiKey"[[:space:]]*:[[:space:]]*"[^"]*"' "$f" | grep -qvE '"(\{env:[A-Z0-9_]+\}|sk-test)"$'; then
+      echo "a key is written in $f: every phase can use it"; rc=2
+    fi
+  done
+  [ "$rc" = 0 ] || return 2
+}
+
+check_users() {  # who can get in: the file must be the web's alone, and somebody must be able to administer it
+  local f="${M[DATA]}/users.json" unit out total admins mfa
+  [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f is missing or not a regular file"; return 1; }
+  [ "$(stat -c '%U %a' "$f")" = "${M[WEB_USER]} 600" ] \
+    || { echo "the web will not trust $f: chown ${M[WEB_USER]} $f && chmod 600 $f"; return 1; }
+  unit=$(sed -n 's/^Environment=CODECOME_ADMINS=//p' /etc/systemd/system/codecome-web.service 2>/dev/null | head -n 1)
+  out=$(as "${M[WEB_USER]}" env CODECOME_USERS="$f" CODECOME_ADMINS="$unit" \
+    "$PREFIX/.venv/bin/python" "$PREFIX/tools/adduser.py" --list 2>&1) || { echo "$out"; return 1; }
+  total=$(printf '%s\n' "$out" | awk -F'\t' 'NF==3' | wc -l)
+  admins=$(printf '%s\n' "$out" | awk -F'\t' 'NF==3 && $2 ~ /^admin/' | wc -l)
+  mfa=$(printf '%s\n' "$out" | awk -F'\t' 'NF==3 && $3 == "MFA"' | wc -l)
+  [ "$admins" -gt 0 ] || { echo "no user is an administrator: adduser.py --admin NAME"; return 1; }
+  echo "$total user(s), $admins admin(s), $mfa with two-step sign-in"
+  if printf '%s\n' "$out" | grep -q '^warning:'; then printf '%s\n' "$out" | grep '^warning:'; return 2; fi
+  if [ "$mfa" -gt 0 ] && [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ]; then
+    echo "the clock is not synchronised: sign-in codes depend on it"; return 2
+  fi
 }
 
 check_docker() {
@@ -181,9 +236,15 @@ check "Services" check_services "journalctl -u codecome-web -u codecome-worker -
 check "CodeCome Web" check_web "journalctl -u codecome-web -n 50"
 check "CodeCome" check_codecome "re-run install.sh and accept the permissions it offers"
 check "Mock model" check_mock "journalctl -u codecome-mock -n 50"
+# The slow-start warning is for whoever has to wait: not when the setup is already running on its own.
+OC_WARNING="can take up to 10 min, busy CPU is normal"
+if [ -n "$NO_WAIT" ] && systemctl is-active --quiet codecome-opencode-warmup; then OC_WARNING=""; fi
 check "opencode" check_opencode "fix what it says and run: sudo $PREFIX/deploy/check.sh" \
-  "can take up to 10 min, busy CPU is normal" \
+  "$OC_WARNING" \
   "slow network or machine? Look at VPN or proxy${VM:+, and in a virtual machine use a bridged adapter, not NAT}"
+check "opencode config" check_opencode_cfg "journalctl -u codecome-worker -n 50"
+check "API keys" check_keys "set the missing key in Settings, or in worker.env"
+check "Users" check_users "see the line above"
 check "Docker" check_docker ""
 check "CodeQL" check_codeql ""
 
@@ -193,4 +254,5 @@ if [ "$FAILED" -gt 0 ]; then
   exit 1
 fi
 if [ "$WARNED" -gt 0 ]; then printf 'Ready, with %d warning(s) above.\n' "$WARNED"
+elif [ "$PENDING" = 1 ]; then printf '%sReady: you can sign in now.%s\n' "$G" "$Z"
 else printf '%sEverything is ready.%s\n' "$G" "$Z"; fi

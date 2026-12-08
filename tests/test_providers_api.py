@@ -120,8 +120,10 @@ def test_provider_api_key_travels_as_a_one_shot_secret(c, monkeypatch, tmp_path)
     assert len(secrets) == 1 and secrets[0].read_bytes() == b"sk-abcd1234"
     assert any(j["action"] == "set_api_key" and j["params"]["name"] == "CCW_CLOUD1_API_KEY"
               for j in main.jobs.list_jobs(None))
-    oc = json.loads((tmp_path / "providers.json").with_name("opencode.json").read_text())
+    from app import opencode_cfg  # the web wrote no opencode file; the worker would write this one
+    oc = opencode_cfg.build(main.providers.snapshot(), {"provider": {}})
     assert oc["provider"]["ccw-cloud1"]["options"]["apiKey"] == "{env:CCW_CLOUD1_API_KEY}"
+    assert not (tmp_path / "opencode.json").exists()
 
 
 def test_removing_a_model_or_provider_unassigns_the_profile_phases_that_used_it(c, monkeypatch, tmp_path):

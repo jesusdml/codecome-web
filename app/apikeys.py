@@ -3,16 +3,21 @@
 """API keys, write-only from the web (docs/TODO.md "Admin view"): a key's VALUE travels from the
 browser to the worker through a one-shot secret (app/oneshot.py) exactly like an archive password,
 and is written by the WORKER into its own 0600 file - never read back by the web, never logged,
-never stored anywhere the web process could reach. A compromised web process holds no API keys.
+never stored anywhere the web process could reach through the application. (The worker user's files
+are another matter: see SECURITY.md, "Known limits", for what a compromised host user can still reach.)
 
 The web only ever learns a masked summary (last 4 characters, when it was set) from the completed
 maintenance job's own `result` - jobs.db is the only thing the web reads, as usual.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import stat
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable, Mapping
 
 ALLOWED_KEYS = ("ANTHROPIC_API_KEY",)  # closed, well-known list (never an arbitrary request name)
 # Per-profile keys (2026-11-30, "Local/OpenAI-compatible" profiles): CCW_<PROFILE>_API_KEY, derived
@@ -112,21 +117,114 @@ def delete_key(path: Path, name: str) -> bool:
     return True
 
 
-def for_model(env: dict[str, str], key_name: str | None) -> None:
-    """opencode only reads Anthropic's key from ANTHROPIC_API_KEY, while Settings stores it under the
-    provider's own name: hand it over for an Anthropic model. The one set in the web wins; without
-    one, whatever ANTHROPIC_API_KEY already was (worker.env) stays."""
-    if not env.get("CODECOME_MODEL", "").startswith("anthropic/"):
-        return
-    value = env.get(key_name or provider_key_name("anthropic"))
-    if value:
-        env["ANTHROPIC_API_KEY"] = value
-
-
-def env_for_launch(path: Path) -> dict[str, str]:
-    """Read fresh at every job launch (app/runner.py) - no worker restart needed to pick up a
-    change, unlike the old EnvironmentFile-at-systemd-start approach."""
+def read_stored(path: Path) -> dict[str, str]:
+    """The worker's own key file, read fresh at every job - a change needs no restart."""
     try:
         return _read(Path(path))
     except OSError:
         return {}
+
+
+# ---------- which key goes to which process (R8, docs/DISENO-R8-AR04.md) ----------
+
+# Names that look like a credential: never inherited by a phase, always redacted from what it writes.
+SECRET_NAME_RE = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|AUTH_CONTENT)$")
+REF_RE = re.compile(r"\{env:([A-Z][A-Z0-9_]{0,95})\}")
+AUTH_MAX = 64 * 1024
+
+
+class KeyMissing(Exception):
+    """The provider needs a key and no source has it: the job must not start."""
+
+    def __init__(self, provider: str, variable: str):
+        super().__init__("api_key_missing")
+        self.code = "api_key_missing"
+        self.params = {"provider": provider, "variable": variable}
+
+
+def auth_path(environ: Mapping[str, str] | None = None) -> Path:
+    """Where `opencode auth login` keeps its credentials for this user."""
+    environ = os.environ if environ is None else environ
+    base = environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return Path(base) / "opencode" / "auth.json"
+
+
+def read_auth(path: Path) -> dict[str, dict]:
+    """opencode's own credentials; {} for anything that is not a plain, small file of ours. Never raises."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_size > AUTH_MAX:
+                return {}
+            data = json.loads(f.read(AUTH_MAX + 1).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
+@dataclass(frozen=True)
+class KeyPlan:
+    provider: str                 # the Settings id, for messages
+    opencode_id: str
+    env: dict = field(default_factory=dict)  # exactly what the job adds to its base environment
+    source: str = "none"          # settings | system | worker.env | auth.json | none
+    anthropic_ref: bool = False   # the configuration must name ANTHROPIC_API_KEY, or auth.json would win
+    auth_entry: dict | None = None  # the auth.json entry opencode will use
+
+    def describe(self) -> str:
+        """For the job log: names only, never a value."""
+        names = ", ".join(sorted(self.env))
+        what = f"from {self.source}" + (f" ({names})" if names else "") if self.source != "none" else "none needed"
+        return f"{self.provider} ({self.opencode_id}): key {what}"
+
+
+def plan(*, provider: str, kind: str, opencode_id: str, entry: dict, has_api_key: bool,
+         stored: Mapping[str, str], environ: Mapping[str, str], auth: Mapping[str, dict],
+         profile_env: Mapping[str, str]) -> KeyPlan:
+    """Pure. Order: Settings, the old "System" key, worker.env, opencode's auth.json."""
+    if kind == "mock":
+        return KeyPlan(provider, opencode_id)
+    refs = sorted(set(REF_RE.findall(json.dumps(entry or {}))))
+    own = provider_key_name(provider)
+    if kind == "anthropic":
+        for value, source in ((stored.get(own), "settings"), (stored.get("ANTHROPIC_API_KEY"), "system"),
+                              (environ.get("ANTHROPIC_API_KEY"), "worker.env")):
+            if value:
+                env = {"ANTHROPIC_API_KEY": value}
+                if environ.get("ANTHROPIC_BASE_URL"):
+                    env["ANTHROPIC_BASE_URL"] = environ["ANTHROPIC_BASE_URL"]
+                return KeyPlan(provider, opencode_id, env, source, anthropic_ref=True)
+        if not refs:
+            if auth.get("anthropic"):
+                return KeyPlan(provider, opencode_id, source="auth.json", auth_entry=auth["anthropic"])
+            raise KeyMissing(provider, own)
+    elif has_api_key and not refs:
+        raise KeyMissing(provider, own)  # better a clear failure than a request without a key
+    env, source = {}, "none"
+    for name in refs:
+        value = profile_env.get(name) or stored.get(name) or environ.get(name)
+        if not value:
+            raise KeyMissing(provider, name)
+        env[name] = value
+        source = "settings" if name in stored else "worker.env"
+    if not refs and opencode_id in auth:
+        return KeyPlan(provider, opencode_id, source="auth.json", auth_entry=auth[opencode_id])
+    return KeyPlan(provider, opencode_id, env, source)
+
+
+def known_secrets(stored: Mapping[str, str], environ: Mapping[str, str], auth: Mapping[str, dict],
+                  referenced: Iterable[str] = ()) -> dict[str, str]:
+    """Every value this worker knows to be a key, under a name for the redaction mark."""
+    out = {name: value for name, value in stored.items() if value}
+    wanted = set(referenced)
+    for name, value in environ.items():
+        if value and (SECRET_NAME_RE.search(name) or name in wanted) and name != "MOCKLLM_PORT":
+            out.setdefault(name if out.get(name) in (None, value) else f"worker.env:{name}", value)
+    for oid, entry in auth.items():
+        for part in ("key", "access", "refresh"):
+            if isinstance(entry.get(part), str) and entry[part]:
+                out[f"AUTH_{oid.upper()}_{part.upper()}"] = entry[part]
+    return out

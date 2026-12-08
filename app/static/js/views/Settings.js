@@ -7,6 +7,8 @@ import { t, errText } from "/static/js/i18n.js";
 import { profileName } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { VersionCard } from "/static/js/components/VersionCard.js";
+import { AccountCard } from "/static/js/components/AccountCard.js";
+import { UsersCard } from "/static/js/components/UsersCard.js";
 import { ProfileNotice } from "/static/js/profiles.js";
 import { usePoll } from "/static/js/poll.js";
 
@@ -267,8 +269,8 @@ function ProvidersCard({ d, onDone }) {
           <span class="grow"></span>
           ${p.kind === "mock"
             ? html`<span class="small mut">${t("providers.mock_hint")}</span>`
-            : html`<button type="button" class="btn small" onClick=${() => setEditing(p)}>${t("providers.edit")}</button>
-              <button type="button" class="btn small danger outline" onClick=${() => del(p)}>${t("archive.delete")}</button>`}
+            : html`<span class="rowbtns"><button type="button" class="btn small" onClick=${() => setEditing(p)}>${t("providers.edit")}</button>
+              <button type="button" class="btn small danger outline" onClick=${() => del(p)}>${t("archive.delete")}</button></span>`}
         </div>
         ${editing && editing.id === p.id && html`<${ProviderForm} editing=${editing} onCancel=${close} onDone=${() => { close(); onDone(); }} />`}
         ${open.has(p.id) && !(editing && editing.id === p.id) && html`<div class="providermodels">
@@ -477,34 +479,105 @@ function ProfilesCard({ d, onDone }) {
   </section>`;
 }
 
-export function Settings() {
-  const [d, setD] = useState(null), [err, setErr] = useState("");
-  const load = async () => {
-    try { const r = await api("/api/settings"); setD(r); }
-    catch (e) { setErr(e.message); }
-  };
-  useEffect(() => { load(); }, []);
-  if (err && !d) return html`<p class="c-bad">${err}</p>`;
-  if (!d) return html`<p class="mut">…</p>`;
-  const ro = !d.can_edit;
+// The dark band that opens a section: what it is, how it stands now and four things worth knowing.
+function SectionHero({ eyebrow, title, lede, term, tips }) {
+  return html`<${PageHero} cls="zone" back=${false} eyebrow=${eyebrow} title=${title} lede=${lede} term=${term}
+    below=${html`<div class="tipgrid">${tips.map(([head, text]) => html`<div class="tip"><b>${head}</b>${text}</div>`)}</div>`} />`;
+}
+
+function AccountSection({ me, admin, onDone }) {
+  return html`
+    <${SectionHero} eyebrow=${t("settings.nav.you")} title=${t("account.title")} lede=${t("account.hint", { name: me.user })}
+      term=${{ title: "~/codecome-web — account", cmd: "whoami",
+        lines: [[me.user + " · " + (admin ? t("users.admin") : t("users.user")), "cmd"],
+                [me.mfa ? t("account.term_mfa_on", { n: me.recovery_left }) : t("account.term_mfa_off"), me.mfa ? "tc-green" : "tc-yellow"],
+                [t("account.term_sessions", { n: me.sessions }), "tc-blue"]] }}
+      tips=${[[t("account.tip1_title"), t("account.tip1")], [t("account.tip2_title"), t("account.tip2")],
+              [t("account.tip3_title"), t("account.tip3")], [t("account.tip4_title"), t("account.tip4")]]} />
+    <${AccountCard} me=${me} onDone=${onDone} />`;
+}
+
+function UsersSection({ me, users, onDone }) {
+  const list = users || [];
+  return html`
+    <${SectionHero} eyebrow=${t("settings.nav.people")} title=${t("users.title")} lede=${t("users.hint")}
+      term=${{ title: "~/codecome-web — users", cmd: "adduser.py --list",
+        lines: [[t("users.term_users", { n: list.length }), "cmd"],
+                [t("users.term_admins", { n: list.filter(u => u.admin).length }), "tc-blue"],
+                [t("users.term_mfa", { n: list.filter(u => u.mfa).length }), "tc-green"]] }}
+      tips=${[[t("users.tip1_title"), t("users.tip1")], [t("users.tip2_title"), t("users.tip2")],
+              [t("users.tip3_title"), t("users.tip3")], [t("users.tip4_title"), t("users.tip4")]]} />
+    <${UsersCard} me=${me} onDone=${onDone} />`;
+}
+
+// One section at a time, picked from a zone index. Which sections exist depends on the role;
+// the server enforces it, the index only avoids showing what would be refused.
+function Index({ items, section }) {
+  return html`<nav class="setnav" aria-label=${t("settings.title")}>
+    ${items.map(([zone, key, icon, label, badge, warn]) => html`
+      <div class="grp">${zone}</div>
+      <a href=${"#/settings/" + key} class=${key === section ? "on" : ""} aria-current=${key === section ? "page" : null}>
+        <${Icon} name=${icon} /><span>${label}</span>${badge != null && html`<span class=${"badge" + (warn ? " warn" : "")}>${badge}</span>`}</a>`)}
+    <p class="small mut navnote">${t("settings.moved")} <a class="inline" href="#/archive">${t("tab.archive")}</a></p>
+  </nav>`;
+}
+
+function ModelsSection({ d, onDone }) {
   const enabledModels = (d.enabled_models || []).filter(m => m.kind !== "mock").length;
-  return html`<div class="settings">
-    <${PageHero} eyebrow=${t("settings.title")} title=${t("settings.hero_title")} lede=${t("settings.hero_lede")}
-      body=${html`<ul class="tips">${[t("settings.tip1"), t("settings.tip2"), t("settings.tip3"), t("settings.tip4")].map(x => html`<li>${x}</li>`)}</ul>`}
+  const tips = [[t("settings.tip1_title"), t("settings.tip1")], [t("settings.tip2_title"), t("settings.tip2")],
+    [t("settings.tip3_title"), t("settings.tip3")], [t("settings.tip4_title"), t("settings.tip4")]];
+  return html`
+    <${SectionHero} eyebrow=${t("settings.nav.engine")} title=${t("settings.hero_title")} lede=${t("settings.hero_lede")} tips=${tips}
       term=${{ title: "~/codecome-web — config", cmd: "cat config/providers.json",
         lines: [[t("settings.term_providers", { n: (d.providers || []).length }), "cmd"],
                 [t("settings.term_models", { n: enabledModels }), "tc-blue"],
                 [t("settings.term_active", { name: profileName(d.default_profile) }), "tc-green"]] }} />
-    ${ro && html`<div class="banner">${t("settings.readonly")}</div>`}
+    <${LockNotice} />
+    <${ProvidersCard} d=${d} onDone=${onDone} />
+    <${ProfilesCard} d=${d} onDone=${onDone} />
+    ${d.updated_by && html`<p class="small mut">${t("settings.updated", { who: d.updated_by, when: new Date(d.updated_at * 1000).toLocaleString() })}</p>`}`;
+}
 
-    ${d.can_edit && html`<${LockNotice} />`}
-    ${d.can_edit && html`<${ProvidersCard} d=${d} onDone=${load} />`}
-    ${d.can_edit && html`<${ProfilesCard} d=${d} onDone=${load} />`}
-
-    <p class="small mut">${t("settings.moved")} <a href="#/archive">${t("tab.archive")}</a> · <a href="#/">${t("report.back")}</a></p>
-
-    ${d.can_edit ? html`<${VersionCard} />` : html`<p class="small mut">${t("about.version", { version: d.version })}</p>`}
-
-    ${d.updated_by && html`<p class="small mut">${t("settings.updated", { who: d.updated_by, when: new Date(d.updated_at * 1000).toLocaleString() })}</p>`}
+export function Settings({ section: wanted }) {
+  const [d, setD] = useState(null), [err, setErr] = useState(""), [me, setMe] = useState(null);
+  const [users, setUsers] = useState(null);
+  const loadMe = async () => {
+    try {
+      const m = await api("/api/me");
+      setMe(m);
+      if (m.admin) setUsers((await api("/api/users")).users);
+    } catch (e) { setErr(e.message); }
+  };
+  const load = async () => {
+    try { const r = await api("/api/settings"); setD(r); }
+    catch (e) { setErr(e.message); }
+  };
+  useEffect(() => { load(); loadMe(); }, []);
+  if (err && !(d && me)) return html`<p class="c-bad">${err}</p>`;
+  if (!d || !me) return html`<p class="mut">…</p>`;
+  const admin = d.can_edit;
+  const allowed = admin ? ["account", "models", "users", "version"] : ["account", "version"];
+  const section = allowed.includes(wanted) ? wanted : admin ? "models" : "account";
+  const on = (d.enabled_models || []).filter(m => m.kind !== "mock").length;
+  const items = [
+    [t("settings.nav.you"), "account", "user", t("account.title"), me.mfa ? null : t("settings.nav.mfa_off"), true],
+    admin && [t("settings.nav.engine"), "models", "bot", t("settings.nav.models"), t("settings.nav.models_badge", { n: on })],
+    admin && [t("settings.nav.people"), "users", "users", t("users.title"), users && (users.some(u => u.profile_problem) ? t("users.badge_problem") : users.length),
+      users && users.some(u => u.profile_problem)],
+    [t("settings.nav.installation"), "version", "box", t("version.title"), d.version],
+  ].filter(Boolean);
+  return html`<div class="settings">
+    <div class="sethead"><h1>${t("settings.title")}</h1>
+      <span class="small mut">${t("settings.signed_in", { name: me.user })} · ${admin ? t("users.admin") : t("users.user")}</span></div>
+    <div class="setshell">
+      <${Index} items=${items} section=${section} />
+      <div class="setmain">
+        ${section === "account" && html`<${AccountSection} me=${me} admin=${admin} onDone=${loadMe} />`}
+        ${section === "models" && html`<${ModelsSection} d=${d} onDone=${load} />`}
+        ${section === "users" && html`<${UsersSection} me=${me} users=${users} onDone=${loadMe} />`}
+        ${section === "version" && (admin ? html`<${VersionCard} />` : html`<section class="learn">
+          <h3>${t("version.title")}</h3><p>${t("about.version", { version: d.version })}</p></section>`)}
+      </div>
+    </div>
   </div>`;
 }

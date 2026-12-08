@@ -53,6 +53,11 @@ def _job_status(js: list[dict]) -> tuple[str, dict | None]:
     return "none", None
 
 
+def _last_failed(status: str, js: list[dict]) -> str | None:
+    """`done` is what is on disk; this says when the latest run nevertheless did not end well."""
+    return js[-1]["status"] if status == "done" and js and js[-1]["status"] in FAILED else None
+
+
 def _result(status: str, job: dict | None, artifacts: dict, js: list[dict], needs_unmet=()) -> dict:
     out = {
         "status": status,
@@ -62,6 +67,7 @@ def _result(status: str, job: dict | None, artifacts: dict, js: list[dict], need
         # Done on disk but no web job finished it: someone ran `make` by hand.
         "external": status == "done" and not any(j["status"] == "done" for j in js),
         "needs_unmet": list(needs_unmet),
+        "last_failed": _last_failed(status, js),
     }
     return out
 
@@ -135,6 +141,7 @@ def derive(root: Path, jobs: list[dict], marks: dict | None = None) -> dict:
         status_of[ph.key] = agg
         entry = {"key": ph.key, "status": agg, "scope": "repo", "jobs": len(js)}
         if ph.steps:
+            entry["last_failed"] = _last_failed(agg, js)
             entry["steps"] = steps
             entry["needs_unmet"] = steps[0]["needs_unmet"]
         else:

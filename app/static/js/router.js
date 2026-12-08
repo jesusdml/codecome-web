@@ -11,7 +11,7 @@ const ROUTES = [
   [/^\/learn$/, () => ({ name: "learn" })],
   [/^\/first-steps$/, () => ({ name: "first-steps" })],
   [/^\/report$/, () => ({ name: "report" })],
-  [/^\/settings$/, () => ({ name: "settings" })],
+  [/^\/settings(?:\/(account|models|users|version))?$/, m => ({ name: "settings", section: m[1] })],
   [/^\/archive$/, () => ({ name: "archive" })],
   [/^\/job\/(\d{1,9})$/, m => ({ name: "job", id: +m[1] })],
 ];

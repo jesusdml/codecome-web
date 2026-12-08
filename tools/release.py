@@ -32,8 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BRANCH = "public"
 
 ALLOW = [  # paths (files or directories) that are published
-    "app", "tests", "tools", "config/profiles.example.json", "config/providers.example.json", "config/opencode.example.json", "config/prices.json", "config/mock",
-    "deploy/check.sh", "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "get.sh", "worker.py", "run.sh",
+    "app", "tests", "tools", "config/profiles.example.json", "config/providers.example.json", "config/prices.json", "config/mock",
+    "deploy/check.sh", "deploy/migrate-opencode-cfg.py", "deploy/tls-setup.sh", "deploy/templates", "install.sh", "uninstall.sh", "get.sh", "worker.py", "run.sh",
     "requirements.txt", "requirements-dev.txt", "pyproject.toml", ".env.example", ".gitignore",
     "README.md", "ROADMAP.md", "SECURITY.md", "LICENSE", "AGPL-LICENSE", "NOTICE", ".github", "media",
 ]

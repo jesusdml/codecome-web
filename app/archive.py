@@ -26,9 +26,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import audit, gpgbox, purge
+from . import audit, gpgbox, purge, redact
 from .audit_view import project_name
-from .jobs import ACTIONS, JobDB
+from .jobs import ACTIONS, COSTED_ACTIONS, JobDB
 from .project_cfg import EMPTY_SKELETON, ProjectNameError, read_name, set_empty, set_name, set_raw
 from .runner import MaintError
 from .safe_extract import SKIPPED_SHOWN, STAGING_PREFIX, Limits, extract_tar_stream, is_agent_file
@@ -251,7 +251,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
             aid = f"{slug(project)}-{time.strftime('%Y%m%d-%H%M%S')}"
         final, part = store / f"{aid}.tar.gz.gpg", store / f".{aid}.tar.gz.gpg.part"
 
-        phase_jobs = [j for j in db.list_jobs(None) if j["action"] in ACTIONS and j["status"] not in ("queued", "running")]
+        phase_jobs = [j for j in db.list_jobs(None) if j["action"] in COSTED_ACTIONS and j["status"] not in ("queued", "running")]
         marks = db.export_marks()
         info = summary(root, phase_jobs, db.marks())
         usd, models, tokens = None, [], None
@@ -395,19 +395,22 @@ def _same_yaml(a: Path, b: Path) -> bool:
         return a.read_bytes() == b.read_bytes()
 
 
-def _restore_logs(src: Path, dst: Path, mine: set, log) -> None:
+def _restore_logs(src: Path, dst: Path, mine: set, log, keys=None) -> None:
     try:
         dst.mkdir(parents=True, exist_ok=True)
         for i in sorted(mine):
             old, new = src / f"{int(i)}.log", dst / f"{int(i)}.log"
             if old.is_file() and not old.is_symlink() and not new.exists():
                 shutil.copyfile(old, new)
+                if keys is not None:  # an archive made before keys were redacted from the logs (AR-04)
+                    redact.scrub_file(new, keys(), max_bytes=64 << 20)
                 os.chmod(new, 0o640)
     except OSError as e:
         log(f"warning: job outputs not restored ({e.strerror})")
 
 
-def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: Path | None = None):
+def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: Path | None = None,
+                        keys=None):
     """`ledger`, if given, replays the archive's own `web/usage.json` snapshot (app/ledger.py
     `import_steps`) - the raw per-step rows the archive itself captured at archive time, verbatim,
     never recomputed. `INSERT OR IGNORE` makes this a safe no-op if the live ledger already has
@@ -512,7 +515,7 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: P
             if skipped:
                 log(f"warning: job ids {skipped} are used by other jobs now; not restored")
             if data is not None:  # the outputs come back with their jobs
-                _restore_logs(tmp / "web/logs", Path(data) / "logs", set(restored) | set(own), log)
+                _restore_logs(tmp / "web/logs", Path(data) / "logs", set(restored) | set(own), log, keys)
             usage_rows = 0
             if ledger is not None:
                 try:  # only rows of jobs that really are this audit's again: never a stranger's id

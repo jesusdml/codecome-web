@@ -203,3 +203,16 @@ def test_pure_does_not_write(tmp_path):
     before = sorted(str(p) for p in tmp_path.rglob("*"))
     audit.derive(tmp_path, [])
     assert before == sorted(str(p) for p in tmp_path.rglob("*"))
+
+
+def test_done_says_when_the_latest_run_did_not_end_well(tmp_path):
+    complete(tmp_path)
+    jobs = [job(1, "phase-1", "done"), job(2, "phase-1", "failed"), job(3, "phase-6", "failed"),
+            job(4, "phase-6", "done"), job(5, "phase-2", "cancelled"), job(6, "phase-4", "interrupted", "CC-0001")]
+    d = audit.derive(tmp_path, jobs)
+    by = {p["key"]: p for p in d["phases"]}
+    assert (by["1"]["status"], by["1"]["last_failed"]) == ("done", "failed")  # with sub-steps
+    assert (by["2"]["status"], by["2"]["last_failed"]) == ("done", "cancelled")
+    assert (by["6"]["status"], by["6"]["last_failed"]) == ("done", None)  # recovered
+    cell = next(r for r in d["matrix"] if r["id"] == "CC-0001")["p4"]
+    assert (cell["status"], cell["last_failed"]) == ("done", "interrupted")

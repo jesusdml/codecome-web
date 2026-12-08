@@ -118,10 +118,11 @@ def test_auditors_cannot_pick_another_profile(api, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "ADMINS", {"ana"})
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "db", ItemDB(tmp_path))
+    main.auth.store.meta["bob"] = {"profile": "api"}
     login(api, "bob")
     r = api.post("/api/jobs", json={"action": "phase-1", "profile": "mock"})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "profile_forbidden"
-    assert api.post("/api/jobs", json={"action": "phase-1"}).status_code == 201    # the active one
+    assert api.post("/api/jobs", json={"action": "phase-1"}).status_code == 201    # the one he was given
     assert main.jobs.list_jobs(None)[0]["profile"] == "api"
 
 
@@ -133,6 +134,7 @@ def test_auditors_cannot_pick_another_model(api, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "ADMINS", {"ana"})
     monkeypatch.setattr(main, "jobs", JobDB(tmp_path / "jobs.db"))
     monkeypatch.setattr(main, "db", ItemDB(tmp_path))
+    main.auth.store.meta["bob"] = {"profile": "api"}
     login(api, "bob")
     r = api.post("/api/jobs", json={"action": "phase-1", "model": "strong"})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "model_forbidden"
