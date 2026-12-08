@@ -4,8 +4,8 @@ A web interface for [CodeCome](https://www.codecome.ai/) ([source](https://githu
 the AI-assisted vulnerability research workspace.
 It turns CodeCome's phases into a guided journey: start an audit, launch each phase and watch it
 work live, review the findings, read and print the report, replay exploit recordings, and keep a
-history of finished audits as encrypted archives. All the work is still done by CodeCome; this
-project never changes it.
+history of finished audits as encrypted archives, with accounts for your team. All the work is still
+done by CodeCome; this project never changes it.
 
 **▶ [A 40-second tour](media/codecome-web-1.2.1-spot.mp4)** (video, no sound; invented demo data).
 
@@ -13,20 +13,25 @@ project never changes it.
 
 ![The Journey: the six phases, live progress, real cost and cache savings](media/screenshot-journey.webp)
 
-Screenshots show a real self-audit of an earlier version of CodeCome Web (labelled "v1.pre01"), run
-on Anthropic and local models; the vulnerabilities it found have since been fixed.
+The Journey and Archive screenshots show a real self-audit of an earlier version of CodeCome Web
+(labelled "v1.pre01"), run on Anthropic and local models; the vulnerabilities it found have since been
+fixed. The other screenshots use invented demo data.
 
 - **Journey** — the whole audit on one page, and **the only place where anything is launched**.
   With no audit yet, its header is the first step: upload your code, or load the built-in sample
   project. Then the six phases (recon, hypotheses, counter-analysis, validation, exploit, report):
   what is done, what can run next and why not, live progress of the running job, an emergency stop,
-  and the per-finding matrix for phases 4 and 5.
+  and the per-finding matrix for phases 4 and 5. A phase that fails says why: no credit, key rejected,
+  provider unreachable, content filter, context too small and the like, with what to do next.
 - **Providers and profiles** — a *Provider* is a connection (local/OpenAI-compatible such as Ollama,
   or Anthropic) with its own list of models, which it can discover by itself; a *profile* is your own
   mix of those models, phase by phase. API keys are write-only and need no restart.
 - **Findings, Report, Jobs** — read-only views. The report and each finding render CodeCome's
   Markdown safely, print to PDF and download as Markdown. Exploit recordings play in a built-in
   terminal player and print as frames.
+- **Detection rules (YARA)** — for a confirmed or exploited finding, a model writes rules to recognise
+  what an attacker would send or plant. They are tested against the exploit and the project's code
+  before you get them; that says nothing about false positives elsewhere.
 - **"Assume"** — accept a finding without validating or exploiting it, with a required reason that
   goes into the report.
 - **Costs** — tokens, cache savings, machine time and cost per phase, read from opencode's transcripts
@@ -35,7 +40,10 @@ on Anthropic and local models; the vulnerabilities it found have since been fixe
   usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
   as it was, costs included.
 - **Mock model** — a built-in fake model and a sample project, so the whole flow can be tried with no
-  GPU, no API key and no cost.
+  GPU, no API key and no cost. The sample's code can be downloaded, and people with a profile of their
+  own choose at each launch: Mock, or a real audit of it.
+- **Users and access** — administrators manage accounts from the web and give each person an audit
+  profile; everybody can turn on two-step sign-in (TOTP) and close their other sessions.
 - **First steps** and **How it works** — a checklist of this installation's state, and an illustrated
   explanation of the method for people new to the tool.
 - Seven languages (en, es, de, fr, ca, gl, eu), light and dark themes, HTTPS out of the box.
@@ -43,11 +51,11 @@ on Anthropic and local models; the vulnerabilities it found have since been fixe
 <table>
   <tr>
     <td width="50%"><img src="media/screenshot-archive.webp" alt="Archive: encrypted audits with their cost and the models used"></td>
-    <td width="50%"><img src="media/screenshot-settings-dark.webp" alt="Dark mode: Settings with model-choice tips, Providers and profiles"></td>
+    <td width="50%"><img src="media/screenshot-settings-dark.webp" alt="Dark mode: Settings, Models section with tips, Providers and profiles"></td>
   </tr>
   <tr>
     <td><sub><b>Archive</b> — one encrypted file per audit, with its cost, tokens and the models it used.</sub></td>
-    <td><sub><b>Settings</b> — Providers with their models, profiles mixing them phase by phase, and tips for choosing (dark mode).</sub></td>
+    <td><sub><b>Settings → Models</b> — Providers with their models, profiles mixing them phase by phase, and tips for choosing (dark mode).</sub></td>
   </tr>
 </table>
 
@@ -159,7 +167,7 @@ installer printed.
 ![With no audit yet, the Journey's header is the first step: upload code or use the sample project](media/screenshot-start.webp)
 
 1. **Start an audit** from the Journey: upload a `.tar.gz` / `.zip`, or load the sample project.
-2. **Providers** (*Settings*): a fresh install ships with the Mock plus two samples to edit into a
+2. **Providers** (*Settings → Models*): a fresh install ships with the Mock plus two samples to edit into a
    real Ollama/OpenAI-compatible endpoint and a real Anthropic key. Keys are write-only and take
    effect without a restart.
 3. **Models**: type the exact id the endpoint understands, or *Discover models*; enable the ones to use.
@@ -170,9 +178,12 @@ installer printed.
 5. **Launch** from the Journey. The Mock profile runs the whole flow on the sample project for free.
 
 **Users:** administrators manage them in *Settings → Users* (add, reset a password or two-step sign-in,
-make or remove administrators, close sessions, delete). Everybody has *Settings → My account* to change the
+make or remove administrators, close sessions, delete). Someone who is not an administrator **needs an
+audit profile assigned there** before they can upload code or launch anything. Everybody has *Settings → My account* to change the
 password and to turn on **two-step sign-in** (any TOTP authenticator app, with ten single-use recovery codes).
 Administrators named in `CODECOME_ADMINS` in the web unit cannot be demoted or deleted from the web.
+
+![Settings → Users: each account with its role, sign-in and audit profile](media/screenshot-users.webp)
 
 From the console, for rescue (a lost phone, no administrator left), run it as the web user:
 `sudo -u codecomeweb env CODECOME_USERS=/opt/codecome-web/data/users.json /opt/codecome-web/.venv/bin/python /opt/codecome-web/tools/adduser.py --reset-mfa NAME`
