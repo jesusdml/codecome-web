@@ -37,7 +37,7 @@ from .monitor import (CPU_ACTIVE_PCT, LogTail, ProcSampler, TranscriptTail, log_
                       beat_summary, classify, host_info)
 
 # Why a phase failed, most urgent first (translated as error.<cause> and error.<cause>.hint).
-CAUSES = ("no_credit", "key_rejected", "unreachable", "model_blocked", "context_too_small", "output_limit", "cut_off", "no_result")
+CAUSES = ("no_credit", "key_rejected", "unreachable", "rate_limited", "model_blocked", "context_too_small", "output_limit", "cut_off", "no_result")
 
 OPENCODE_SETUP_WAIT_S = 1500  # the warm-up gives up by itself well before (two starts of 600 s at most)
 

@@ -31,7 +31,7 @@ from tools.build_mock_scenario import VULNS, cast_for, finding_md  # noqa: E402
 
 MODEL = "claude-sonnet-5-5"
 EXPLOIT_MODEL = "claude-opus-5-5"
-LOCAL_MODEL = "qwen3.5:27b-32k"
+LOCAL_MODEL = "qwen3.5:27b-64k"
 LOCAL_PROVIDER = "local-ollama-gpu"  # the opencode provider id: the ledger prices it at zero (is_local)
 PROFILE = "Hybrid"  # the demo's active profile: local model for phases 1-3, Claude to prove and report
 # The model each phase runs on in the demo (ledger rows and the Hybrid profile agree).
@@ -80,6 +80,14 @@ def seed_workspace(ws: Path, tools_from: Path | None) -> None:
     w(ws, f"itemdb/evidence/{cmd['id']}/README.md", "# Evidence (demo)\n")
     w(ws, f"itemdb/evidence/{cmd['id']}/exploits/poc.sh", "curl 'http://target/ping?host=127.0.0.1;id'\n")
     w(ws, f"itemdb/evidence/{cmd['id']}/exploits/recordings/exploit.cast", cast_for(cmd))
+    # Invented result of "Detection rules" for the exploited finding, so the demo shows what one looks like.
+    w(ws, f"itemdb/evidence/{cmd['id']}/detections/rules.yar",
+      'rule demo_ping_command_injection\n{\n    strings:\n        $path = "/ping?host="\n'
+      '        $chain = /host=[^ &\\n]{0,40}(;|%3B|\\||%7C|\\$\\()/ nocase\n    condition:\n        all of them\n}\n')
+    w(ws, f"itemdb/evidence/{cmd['id']}/detections/result.json", json.dumps({
+        "status": "tested", "model": f"anthropic/{EXPLOIT_MODEL}", "created_at": time.time() - 3600,
+        "samples": ["exploits/poc.sh"], "clean_files": 3, "skipped_files": 0,
+        "rules": [{"name": "demo_ping_command_injection", "status": "tested", "hits": ["exploits/poc.sh"]}]}) + "\n")
     w(ws, f"itemdb/findings/CONFIRMED/{sqli['id']}-{sqli['slug']}.md", promoted(finding_md(sqli, validated=True), "CONFIRMED"))
     w(ws, f"itemdb/evidence/{sqli['id']}/README.md", "# Evidence (demo)\n")
     w(ws, f"itemdb/findings/PENDING/{trav['id']}-{trav['slug']}.md", finding_md(trav, reviewed=True))
@@ -108,8 +116,8 @@ def seed_config(cfg: Path) -> None:
         "mock": {"kind": "mock", "label": "Mock"},
         "ollama-gpu": {"kind": "local", "label": "Ollama (GPU box)", "base_url": "http://gpu-box.example:11434/v1",
                        "color": "green", "opencode_provider_id": LOCAL_PROVIDER,
-                       "models": {LOCAL_MODEL: {"label": "Qwen 3.5 27B (32k)"},
-                                  "qwen3.5:9b-32k": {"label": "Qwen 3.5 9B (32k)", "enabled": False}}},
+                       "models": {LOCAL_MODEL: {"label": "Qwen 3.5 27B (64k)"},
+                                  "qwen3.5:9b-64k": {"label": "Qwen 3.5 9B (64k)", "enabled": False}}},
         "anthropic": {"kind": "anthropic", "label": "Anthropic", "has_api_key": True, "color": "orange",
                       "opencode_provider_id": "anthropic",
                       "models": {MODEL: {"label": "Claude Sonnet 5.5"}, EXPLOIT_MODEL: {"label": "Claude Opus 5.5"}}},

@@ -4,7 +4,8 @@
 is verified by decrypting it again, and only then is the workspace emptied.
 
 Layout of the archive (tar.gz, then `gpg --symmetric` AES-256):
-  workspace/src/...  workspace/itemdb/...  workspace/runs/...  workspace/codecome.yml
+  workspace/src/...  workspace/itemdb/...  workspace/runs/...  workspace/sandbox/...
+  workspace/codecome.yml
   web/jobs.json      web/marks.json        web/logs/<job id>.log
   web/manifest.json  (last: sha256 and size of every other member)
 Next to it, unencrypted, `<id>.json`: what the Archive screen shows without the password.
@@ -34,7 +35,10 @@ from .runner import MaintError
 from .safe_extract import SKIPPED_SHOWN, STAGING_PREFIX, Limits, extract_tar_stream, is_agent_file
 
 FORMAT = 1
-TOP_DIRS = ("src", "itemdb", "runs")
+TOP_DIRS = ("src", "itemdb", "runs")  # what makes the workspace "in use"
+# What belongs to one audit and leaves with it. sandbox/ is built by the agents for ONE target: left
+# behind, the next project's model read it. Alone it does not make the workspace busy.
+AUDIT_DIRS = TOP_DIRS + ("sandbox",)
 TOP_FILES = ("codecome.yml",)
 PLACEHOLDERS = (".gitkeep", ".keep")
 SKELETON = ("itemdb/README.md",)
@@ -61,7 +65,7 @@ def collect(root: Path, log: Callable[[str], None]) -> list[tuple[str, Path]]:
         p = root / name
         if p.is_file() and not p.is_symlink():
             out.append((name, p))
-    for top in TOP_DIRS:
+    for top in AUDIT_DIRS:
         base = root / top
         if base.is_symlink() or not base.is_dir():
             continue
@@ -108,7 +112,7 @@ def check_writable(root: Path) -> None:
     root = Path(root)
     if not os.access(root, os.W_OK | os.X_OK):
         raise MaintError("workspace_not_writable", path=".")
-    for top in TOP_DIRS:
+    for top in AUDIT_DIRS:
         base = root / top
         if base.is_symlink() or not base.is_dir():
             continue
@@ -118,11 +122,11 @@ def check_writable(root: Path) -> None:
                 raise MaintError("workspace_not_writable", path=Path(dirpath).relative_to(root).as_posix()[:200])
 
 
-def empty_workspace(root: Path) -> int:
+def empty_workspace(root: Path, tops: tuple[str, ...] = AUDIT_DIRS) -> int:
     """Delete everything but the skeleton; directories left empty go too (top dirs stay)."""
     root = Path(root)
     removed = 0  # codecome.yml is CodeCome's configuration: archived as a copy, never removed
-    for top in TOP_DIRS:
+    for top in tops:
         base = root / top
         if base.is_symlink() or not base.is_dir():
             continue
@@ -139,6 +143,23 @@ def empty_workspace(root: Path) -> int:
                 except OSError:
                     pass
     return removed
+
+
+def clear_leftover_sandbox(root: Path, log: Callable[[str], None]) -> None:
+    """For an otherwise empty workspace, before another project moves in: a sandbox still there is
+    an earlier audit's (archived or discarded by a version that left it behind)."""
+    sandbox = Path(root) / "sandbox"
+    if sandbox.is_symlink() or not sandbox.is_dir() or all(n in PLACEHOLDERS for n in os.listdir(sandbox)):
+        return  # no sandbox left behind: nothing of Docker's to look for either
+    purge.stop(root, log)
+    purge.reclaim(root, log)  # before its image goes
+    purge.docker(root, log)
+    try:
+        removed = empty_workspace(root, ("sandbox",))
+    except OSError as e:
+        raise MaintError("workspace_not_writable", path="sandbox") from e
+    if removed:
+        log(f"removed {removed} files of an earlier project's sandbox/")
 
 
 class _Hashing:
@@ -240,8 +261,10 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
         if not store.is_dir() or not os.access(store, os.W_OK | os.X_OK):
             raise MaintError("archive_store_missing")
         project = project_name(root)
+        purge.stop(root, log)
+        purge.reclaim(root, log)
         files = collect(root, log)
-        if not any(rel != "codecome.yml" for rel, _ in files):
+        if not any(rel.split("/", 1)[0] in TOP_DIRS for rel, _ in files):
             raise MaintError("nothing_to_archive")
         check_writable(root)
 
@@ -368,6 +391,8 @@ def make_reset_handler(root: Path, db: JobDB, data: Path | None = None):
     def reset(job: dict, secret, log) -> dict:
         if not has_content(root):
             raise MaintError("nothing_to_reset")
+        purge.stop(root, log)
+        purge.reclaim(root, log)
         check_writable(root)
         project = project_name(root)
         tag = f"discarded-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -431,6 +456,8 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: P
             raise MaintError("gpg_missing")
         if has_content(root):
             raise MaintError("workspace_not_empty")
+        purge.stop(root, log)
+        purge.reclaim(root, log)
         check_writable(root)
 
         tmp = root / f"{STAGING_PREFIX}rescue-{secrets.token_hex(6)}"  # swept at worker start if we crash
@@ -451,7 +478,8 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: P
 
             ws = tmp / "workspace"
             moves, left_out = [], []
-            for top in TOP_DIRS:
+            clear_leftover_sandbox(root, log)
+            for top in AUDIT_DIRS:
                 base = ws / top
                 for dirpath, _, filenames in os.walk(base, followlinks=False):
                     for n in filenames:
@@ -535,7 +563,7 @@ def make_rescue_handler(root: Path, store: Path, db: JobDB, ledger=None, data: P
 
 def make_delete_handler(store: Path):
     """Permanently remove an archived audit (user, 2026-11-27): never touches the workspace, so
-    it is safe to run no matter what state src/itemdb/runs are in - only the store changes."""
+    it is safe to run no matter what state the workspace is in - only the store changes."""
     store = Path(store)
 
     def delete_archive(job: dict, secret, log) -> dict:

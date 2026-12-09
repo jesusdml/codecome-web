@@ -209,6 +209,17 @@ function ProviderModels({ provider, profiles, editable, onDone }) {
       onDone();
     } catch (x) { box.checked = !enabled; setErr(x.message); }
   };
+  const resize = async (name, box) => {
+    const m = provider.models[name], was = m.context || 65536, context = Number(box.value);
+    if (context === was) return;
+    setErr("");
+    try {
+      await api(`/api/settings/providers/${encodeURIComponent(provider.id)}/models`, { method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, label: m.label, enabled: m.enabled, context }) });
+      onDone();
+    } catch (x) { box.value = was; setErr(x.message); }
+  };
   const remove = async name => {
     if (!confirm(t("providers.model_remove_confirm", { name }) + inUse(name))) return;
     setErr("");
@@ -226,6 +237,9 @@ function ProviderModels({ provider, profiles, editable, onDone }) {
         <input type="checkbox" disabled=${!editable} checked=${m.enabled} aria-label=${m.label}
           onChange=${e => toggle(name, e.target.checked, e.target)} />
         <b>${m.label}</b> <span class="mono small mut">${name}</span>
+        ${provider.kind === "local" && html`<label class="small mut ctxbox" title=${t("providers.context_hint")}>${t("providers.context")}
+          <input type="number" min="1024" max="2000000" step="1" disabled=${!editable} value=${m.context || 65536}
+            onChange=${e => resize(name, e.target)} /></label>`}
         ${editable && html`<button type="button" class="btn small danger outline" title=${t("providers.model_remove_hint")} onClick=${() => remove(name)}>${t("providers.model_remove")}</button>`}
       </div>`)}
     </div>

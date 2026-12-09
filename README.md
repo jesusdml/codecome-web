@@ -7,7 +7,7 @@ work live, review the findings, read and print the report, replay exploit record
 history of finished audits as encrypted archives, with accounts for your team. All the work is still
 done by CodeCome; this project never changes it.
 
-**▶ [A 47-second tour](media/codecome-web-1.3.0-spot.mp4)** (video, no sound; syntetic demo data).
+**▶ [A 47-second tour](media/codecome-web-1.3.0-spot.mp4)** (video, no sound; synthetic demo data).
 
 ![License: GPL-3.0-or-later OR AGPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later%20OR%20AGPL--3.0--or--later-blue.svg)
 
@@ -36,9 +36,10 @@ fixed. The other screenshots use invented demo data.
   goes into the report.
 - **Costs** — tokens, cache savings, machine time and cost per phase, read from opencode's transcripts
   and priced from `config/prices.json`.
-- **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, job history and
-  usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
-  as it was, costs included.
+- **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, sandbox, job history
+  and usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
+  as it was, costs included. The sandbox's containers and images, and the volumes they used, are
+  removed from Docker when the audit leaves.
 - **Mock model** — a built-in fake model and a sample project, so the whole flow can be tried with no
   GPU, no API key and no cost. The sample's code can be downloaded, and people with a profile of their
   own choose at each launch: Mock, or a real audit of it.

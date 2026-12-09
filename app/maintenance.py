@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import apikeys, uploads
 from .project_cfg import ProjectNameError, clean_name, set_name
+from .archive import clear_leftover_sandbox, has_content
 from .gates import PLACEHOLDERS, src_has_code
 from .runner import MaintError
 from .safe_extract import SKIPPED_SHOWN, ExtractError, extract, is_agent_file
@@ -133,6 +134,8 @@ def make_handlers(root: Path, data: Path, *, store: Path | None = None, db=None,
         if src.is_symlink() or src_has_code(root) or (src.exists() and not src.is_dir()):
             raise MaintError("src_not_empty")
         log(f"archive received: {part.stat().st_size} bytes")
+        if not has_content(root):  # nothing here to which a sandbox/ could belong
+            clear_leftover_sandbox(root, log)  # first: a failure must not leave the code half in
         removed_dir = False
         if src.is_dir():  # empty (or only placeholders): make room for the atomic rename
             for keep in PLACEHOLDERS:

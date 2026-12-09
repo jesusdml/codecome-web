@@ -649,3 +649,65 @@ def test_rescue_does_not_put_agent_orders_back_in_src(ws):
     assert job["result"]["skipped"] == ["src/mod/CLAUDE.md"] and job["result"]["skipped_count"] == 1
     assert not (root / "src/mod/CLAUDE.md").exists() and (root / "src/app.py").is_file()
     assert (root / "itemdb/notes/AGENTS.md").is_file() and no_staging(root)
+
+
+# ---------------- sandbox/ belongs to one audit ----------------
+
+def add_sandbox(root):
+    (root / "sandbox/scripts").mkdir(parents=True)
+    (root / "sandbox/.gitkeep").write_text("")
+    (root / "sandbox/docker-compose.yml").write_text("services: {}\n")
+    (root / "sandbox/scripts/up.sh").write_text("#!/bin/sh\n")
+    os.chmod(root / "sandbox/scripts/up.sh", 0o755)
+
+
+def test_the_sandbox_leaves_with_its_audit_and_comes_back_with_it(ws):
+    root, data, store, db, _ = ws
+    add_sandbox(root)
+    job = run_archive(root, data, store, db)
+    assert job["status"] == "done", job
+    assert tree(root / "sandbox") == [".gitkeep"]
+    got = members(store / f"{job['result']['archive']}.tar.gz.gpg")
+    assert got["workspace/sandbox/scripts/up.sh"][0] == 0o755 and "workspace/sandbox/docker-compose.yml" in got
+
+    leftover = root / "sandbox/Dockerfile"  # something an older version left there
+    leftover.write_text("FROM other-project\n")
+    back = run_rescue(root, data, store, db, job["result"]["archive"])
+    assert back["status"] == "done", back
+    assert not leftover.exists()
+    assert (root / "sandbox/docker-compose.yml").read_text() == "services: {}\n"
+    assert os.stat(root / "sandbox/scripts/up.sh").st_mode & 0o111
+
+
+def test_reset_empties_the_sandbox(ws):
+    root, data, store, db, _ = ws
+    add_sandbox(root)
+    assert run_reset(root, data, db)["status"] == "done"
+    assert tree(root / "sandbox") == [".gitkeep"]
+
+
+def test_a_lone_sandbox_is_neither_in_use_nor_worth_archiving(ws):
+    root, data, store, db, _ = ws
+    assert run_reset(root, data, db)["status"] == "done"
+    add_sandbox(root)
+    assert not arch.has_content(root)
+    assert run_archive(root, data, store, db)["error"]["code"] == "nothing_to_archive"
+
+
+@pytest.mark.parametrize("audit_in_place", [False, True])
+def test_a_new_upload_drops_an_orphan_sandbox_only(ws, tmp_path, audit_in_place):
+    from app import uploads
+    root, data, store, db, _ = ws
+    assert run_reset(root, data, db)["status"] == "done"
+    add_sandbox(root)
+    if audit_in_place:  # src/ empty but there are notes: the sandbox may well be theirs
+        (root / "itemdb/notes/threat-model.md").write_text("notes")
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    (sample / "app.py").write_text("print(1)\n")
+    uid, _ = uploads.make_sample(sample, data / "uploads")
+    jid = db.enqueue_maintenance("upload", "ana", target=uid, params={"project": "Next"})
+    Runner(db, root, maintenance=make_handlers(root, data, store=store, db=db),
+           secrets_dir=data / "secrets").run(db.claim_next(data / "logs"))
+    assert db.get(jid)["status"] == "done", db.get(jid)
+    assert (root / "sandbox/docker-compose.yml").exists() is audit_in_place

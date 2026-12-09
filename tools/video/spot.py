@@ -216,8 +216,16 @@ def main() -> None:
         env = {**os.environ, "CODECOME_USERS": str(demo / "data" / "users.json")}
         subprocess.run([str(VENV_PY), str(ROOT / "tools" / "adduser.py"), "--password-stdin", USER],
                        input=password + "\n", text=True, check=True, env=env, stdout=subprocess.DEVNULL)
+        # Two people who are not administrators, each with an audit profile (Settings -> Users).
+        for name, profile in (("laura", "Hybrid"), ("marcos", "All Claude")):
+            subprocess.run([str(VENV_PY), str(ROOT / "tools" / "adduser.py"), "--password-stdin", name],
+                           input=secrets.token_urlsafe(18) + "\n", text=True, check=True, env=env, stdout=subprocess.DEVNULL)
+            subprocess.run([str(VENV_PY), "-c", "import sys; from pathlib import Path; from app import accounts; "
+                            "from app.auth import Auth; a = Auth({}, users_path=Path(sys.argv[1])); a.reload(); "
+                            "a.change(lambda raw: accounts.set_profile(raw, sys.argv[2], sys.argv[3]))",
+                            env["CODECOME_USERS"], name, profile], cwd=ROOT, check=True, env=env)
         port = free_port()
-        env.update(CODECOME_ROOT=str(demo / "workspace"), CODECOME_DATA=str(demo / "data"),
+        env.update(CODECOME_ADMINS=USER, CODECOME_ROOT=str(demo / "workspace"), CODECOME_DATA=str(demo / "data"),
                    CODECOME_PROVIDERS=str(demo / "config" / "providers.json"),
                    CODECOME_PROFILES=str(demo / "config" / "profiles.json"))
         log = open(work / "web.log", "w")

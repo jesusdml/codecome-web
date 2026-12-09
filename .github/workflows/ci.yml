@@ -22,8 +22,8 @@ jobs:
       matrix:
         python: ["3.11", "3.12"]   # the oldest supported (Debian 12) and Ubuntu 24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install dependencies
@@ -40,12 +40,12 @@ jobs:
     needs: tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: install.sh / uninstall.sh in Ubuntu 24.04 + systemd
         run: sudo bash tools/test-install-container.sh "$PWD" "$RUNNER_TEMP/install-test"
       - name: Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: install-test-report
           path: ${{ runner.temp }}/install-test/report.txt

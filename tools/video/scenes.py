@@ -4,7 +4,7 @@
 
 Edit THIS file for each release: captions, order, the end card. The demo data come from
 tools/seed_demo.py (an audit halfway through: 3 phases done on a local model, CC-0002 exploited with a
-recording, CC-0001 confirmed, CC-0003 validating right now). Keep it ~35 s and read-only: never Save,
+recording, CC-0001 confirmed, CC-0003 validating right now). Keep it ~45 s and read-only: never Save,
 Launch or Archive anything (the demo is throwaway anyway, but the video should not show it).
 """
 
@@ -58,9 +58,17 @@ def scenes(r):
     r.click("figure.cast .ctrl .btn.primary", steps=8)
     r.wait(2600)
 
+    r.mark("rules")
+    r.cap("")
+    r.scroll_to(".detections", block="center")
+    r.to(".detections h3", dx=40, steps=30)
+    r.cap("New: detection rules (YARA)", "written by a model, tested against the exploit")
+    r.wait(1500)
+    r.to(".detections .detrules li", dx=-60, steps=25); r.wait(1500)
+
     r.mark("profiles")
     r.cap("")
-    r.go("/settings", wait_for=".profilerow")
+    r.go("/settings/models", wait_for=".profilerow")
     r.scroll_to(".profilerow", block="center")
     r.to(".profilerow:has-text('Hybrid')", dx=-300, steps=30)
     r.cap("Your providers, your profiles", "mix any model, phase by phase")
@@ -70,6 +78,17 @@ def scenes(r):
     r.to(".modal .phasegrid", dx=-80, dy=-30, steps=30); r.wait(2000)
     r.click(".modal .modalbtns button:has-text('Close')", steps=25)
     r.wait(300)
+
+    r.mark("users")
+    r.cap("")
+    r.go("/settings/users", wait_for=".userprofile")
+    r.scroll_to(".userlist", block="center")
+    r.to(".userrow:has-text('laura') .userprofile", steps=30)
+    r.cap("New: accounts for your team", "each person audits with the profile you give them")
+    r.wait(1900)
+    r.to(".userrow:has-text('marcos') .userprofile", steps=20)
+    r.cap("Two-step sign-in included", "any authenticator app")
+    r.wait(1700)
 
     r.mark("start")
     r.cap("")
@@ -83,5 +102,5 @@ def scenes(r):
 
     r.mark("end")
     r.end_card(f"CodeCome Web {v}",
-               "Hybrid models · Replayable exploits · PDF findings · One-step installer",
+               "Team accounts · Two-step sign-in · Detection rules · Hybrid models · One-step installer",
                "for CodeCome · codecome.ai · GPL-3.0 / AGPL-3.0")

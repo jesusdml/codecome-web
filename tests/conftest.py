@@ -37,6 +37,13 @@ def _own_opencode_data(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_docker(monkeypatch):
+    """Archive, reset and upload remove sandbox containers and images: never the real ones."""
+    from app import purge
+    monkeypatch.setattr(purge, "_run_docker", lambda args: "")
+
+
+@pytest.fixture(autouse=True)
 def _passing_gates(monkeypatch):
     monkeypatch.setattr(main, "gates", PassingGates())
 

@@ -101,3 +101,15 @@ def test_every_cause_has_text_and_advice_in_every_language():
 def test_nobody_answering_is_a_cause_of_its_own(message, status, cause):
     data = {"message": message, **({"statusCode": status} if status else {})}
     assert error_cause({"name": "APIError", "data": data}) == cause
+
+
+@pytest.mark.parametrize("message,status,cause", [
+    ("Too Many Requests", 429, "rate_limited"),
+    ("whatever the provider says", 429, "rate_limited"),
+    ("Rate limit exceeded, try later", None, "rate_limited"),
+    ("insufficient_quota", 429, "no_credit"),  # waiting would not help
+    ("rate limit", 500, None),
+])
+def test_too_many_requests_is_a_cause_of_its_own(message, status, cause):
+    data = {"message": message, **({"statusCode": status} if status else {})}
+    assert error_cause({"name": "APIError", "data": data}) == cause

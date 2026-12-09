@@ -293,6 +293,8 @@
   .modellist { margin:10px 0 0 0; display:flex; flex-direction:column; gap:4px; }
   .modelrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13.5px; }
   .modelrow.off { opacity:.55; }
+  .modelrow .ctxbox { display:flex; align-items:center; gap:6px; margin:0; }
+  .modelrow .ctxbox input { width:9em; margin:0; padding:2px 6px; }
   .modelform { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; align-items:flex-end; }
   .modelform input[type=text], .modelform input[type=number] { font:13.5px/1.4 var(--sans); color:var(--fg); background:var(--card);
     border:1px solid var(--line); border-radius:7px; padding:4px 7px; }

@@ -244,6 +244,9 @@ TOO_LONG_RE = re.compile(r"context_length_exceeded|prompt is too long|exceeds th
 UNREACHABLE_RE = re.compile(r"cannot connect to api|\bE(?:CONNREFUSED|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|TIMEDOUT)\b", re.I)
 
 
+RATE_LIMIT_RE = re.compile(r"rate.?limit|too many requests", re.I)
+
+
 def error_cause(error) -> str | None:
     """The cause behind one opencode error object, or None if it is not one we can name."""
     if not isinstance(error, dict):
@@ -253,6 +256,9 @@ def error_cause(error) -> str | None:
     text = f"{data.get('message') or ''} {data.get('responseBody') or ''}"
     if data.get("statusCode") == 402 or NO_CREDIT_RE.search(text):
         return "no_credit"
+    # after no_credit: an exhausted quota also answers 429
+    if data.get("statusCode") == 429 or (not data.get("statusCode") and RATE_LIMIT_RE.search(text)):
+        return "rate_limited"
     if name == "ProviderAuthError" or data.get("statusCode") == 401:
         return "key_rejected"
     if name == "ContextOverflowError" or TOO_LONG_RE.search(text):
