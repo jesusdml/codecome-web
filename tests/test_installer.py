@@ -76,6 +76,8 @@ def test_rendered_units_keep_the_hardening():
     # 2026-11-30 - ProtectSystem=strict blocked it even once Unix permissions were fixed).
     assert "ReadWritePaths=/opt/ccw/data /opt/ccw/config" in web
     assert "ProtectSystem=full" in worker and "NoNewPrivileges=true" in worker
+    # A phase shares the user of both and can kill them: they must come back even after a clean exit.
+    assert "Restart=always" in worker and "Restart=always" in units["codecome-mock.service.in"]
     assert "EnvironmentFile=-/var/lib/ccwork/worker.env" in worker and "API" not in web.split("[Service]")[1].split("ExecStart")[0].replace("CODECOME", "")
 
 

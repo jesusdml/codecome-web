@@ -32,6 +32,32 @@ def _artifacts(root: Path, node: phases.Node, fid: str | None = None) -> dict:
     return {"found": found, "expected": len(pats), "summary": summary}
 
 
+def _mtimes(root: Path, node: phases.Node) -> tuple[float | None, float | None]:
+    """(oldest, newest) modification time among the files of the node's artifacts (symlinks ignored)."""
+    best = worst = None
+    for pat in list(node.artifacts) + ([node.summary] if node.summary else []):
+        for p in root.glob(pat):
+            if p.is_file() and not p.is_symlink():
+                try:
+                    m = p.stat().st_mtime
+                except OSError:
+                    continue
+                best = m if best is None or m > best else best
+                worst = m if worst is None or m < worst else worst
+    return worst, best
+
+
+def _covered_by_web(js: list[dict], mtime: float | None) -> bool:
+    """A web job of this phase (any outcome) was running when the file was written."""
+    if mtime is None:
+        return False
+    for j in js:
+        a, b = j.get("started_at"), j.get("finished_at")
+        if a is not None and a - 2 <= mtime <= (b if b is not None else float("inf")) + 120:
+            return True
+    return False
+
+
 def _repo_done(a: dict) -> bool:
     # Phase 3 and 6 have a single proof (summary / report), so empty `expected` is fine.
     return a["found"] == a["expected"] and a["summary"] is not False and (a["expected"] > 0 or a["summary"])
@@ -58,14 +84,16 @@ def _last_failed(status: str, js: list[dict]) -> str | None:
     return js[-1]["status"] if status == "done" and js and js[-1]["status"] in FAILED else None
 
 
-def _result(status: str, job: dict | None, artifacts: dict, js: list[dict], needs_unmet=()) -> dict:
+def _result(status: str, job: dict | None, artifacts: dict, js: list[dict], needs_unmet=(),
+            newest: float | None = None) -> dict:
     out = {
         "status": status,
         "job": job["id"] if job else (js[-1]["id"] if js else None),
         "failure": job["status"] if status == "failed" else None,  # failed/cancelled/interrupted
         "artifacts": artifacts,
         # Done on disk but no web job finished it: someone ran `make` by hand.
-        "external": status == "done" and not any(j["status"] == "done" for j in js),
+        "external": status == "done" and not any(j["status"] == "done" for j in js)
+        and not _covered_by_web(js, newest),
         "needs_unmet": list(needs_unmet),
         "last_failed": _last_failed(status, js),
     }
@@ -120,17 +148,30 @@ def derive(root: Path, jobs: list[dict], marks: dict | None = None) -> dict:
         jstatus, jjob = _job_status(js)
         steps = []
         pending_job_used = False
+        keys = [n.key for n in ph.nodes]
+        live_step = None
+        if jstatus in ACTIVE and jjob:
+            agent = (jjob.get("live") or {}).get("agent") or {}
+            live_step = agent.get("step") if agent.get("step") in keys else None
+        started = jjob.get("started_at") if jstatus in ACTIVE and jjob else None
         for node in ph.nodes:
             a = _artifacts(root, node)
-            if _repo_done(a):
+            oldest, newest = _mtimes(root, node)
+            if live_step is not None:
+                # The worker told us which sub-phase this run is on: earlier ones are done, later ones are not.
+                i, cur = keys.index(node.key), keys.index(live_step)
+                st, job = ("done", None) if i < cur else (jstatus, jjob) if i == cur else ("none", None)
+                pending_job_used = pending_job_used or i == cur
+            elif _repo_done(a) and not (started is not None and (oldest is None or oldest < started)):
+                # With a run in progress, files older than its start belong to an earlier run: not proof yet.
                 st, job = "done", None
             elif jstatus != "none" and not pending_job_used:
-                # One job runs all sub-phases; the first one not on disk is the one in progress.
+                # One job runs all sub-phases; the first one not done is the one in progress.
                 st, job, pending_job_used = jstatus, jjob, True
             else:
                 st, job = "none", None
             status_of[node.key] = st
-            steps.append({"key": node.key, **_result(st, job, a, js, unmet(node))})
+            steps.append({"key": node.key, **_result(st, job, a, js, unmet(node), newest)})
         # A live job always wins over `done`: it may be a re-run (precedence rule 1).
         if jstatus in ACTIVE and not any(s["status"] in ACTIVE for s in steps):
             steps[-1]["status"] = jstatus

@@ -346,6 +346,9 @@ export function Journey() {
         : html`<p class="small mut">${st.my_profile.sample ? html`${t("profile.mine_sample")} <${SampleLink} />`
             : t("profile.mine", { name: profileName(st.my_profile.name) })}</p>`
       : html`<${ProfileNotice} name=${d.profiles.default} phases=${phasesWithoutModel()} link=${true} />`}
+    ${(d.warnings || []).map(w => html`<div class="notice n-warn" role="alert"><div class="notice-body">
+      ${t("journey." + w.code, { count: w.params.count })}
+      ${w.params.names.length > 0 && html`<div class="small mut">${w.params.names.join(", ")}</div>`}</div></div>`)}
     ${st && st.src_empty ? html`<${StartHero} st=${st} onDone=${() => { reloadSt(); reload(); }} onUpload=${() => setUpload(true)} />` : html`<${Hero} d=${d} />`}
     <${Progress} phases=${d.phases} primaryKey=${primaryKey} />
     ${!(st && st.src_empty) && html`<${Dashboard} matrix=${d.matrix} />`}

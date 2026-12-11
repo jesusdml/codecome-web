@@ -92,6 +92,21 @@ class ProcSampler:
                 "io_bps": int(io_bps), "pids": pids}
 
 
+_SUPERIO_RE = re.compile(r"^(nct|it87|it86|w83|f71|asus|sch5)", re.I)  # motherboard monitoring chips
+
+
+def _label(temp_input: Path) -> str:
+    """The label hwmon gives the input next to `tempN_input` (`tempN_label`), or "" when it has none."""
+    try:
+        return (temp_input.with_name(temp_input.name.replace("_input", "_label"))).read_text().strip()
+    except OSError:
+        return ""
+
+
+def _is_cpu_label(label: str) -> bool:
+    return bool(re.match(r"^(cputin|peci|cpu)", label, re.I))
+
+
 def host_info(hwmon_root: str = "/sys/class/hwmon", thermal_root: str = "/sys/class/thermal") -> dict:
     """Load and temperatures per sensor (amdgpu, k10temp, drivetemp...). All optional."""
     d: dict = {}
@@ -114,7 +129,12 @@ def host_info(hwmon_root: str = "/sys/class/hwmon", thermal_root: str = "/sys/cl
             name = (h / "name").read_text().strip() or h.name
         except OSError:
             name = h.name
-        vals = [v for v in (_read(p) for p in h.glob("temp*_input")) if v is not None]
+        inputs = sorted(h.glob("temp*_input"))
+        if _SUPERIO_RE.match(name):
+            # A board's monitoring chip reads 110-118 C on every input with no thermistor behind it, so only
+            # the inputs it labels as the processor mean anything. Without such a label the chip says nothing.
+            inputs = [p for p in inputs if _is_cpu_label(_label(p))]
+        vals = [v for v in (_read(p) for p in inputs) if v is not None]
         if vals:
             temps[name] = round(max(vals), 1)
     for z in sorted(Path(thermal_root).glob("thermal_zone*")):
@@ -303,6 +323,7 @@ class TranscriptTail:
         self.last_tool: str | None = None
         self.codecome_event: str | None = None
         self.events = 0
+        self.step: str | None = None  # sub-phase (1a/1b/1c) of the latest transcript this job wrote to
         self.last_event_at: float | None = None  # progreso real (sin latidos)
         self.last_heartbeat_at: float | None = None
         self.beats: collections.deque[float] = collections.deque(maxlen=60)
@@ -366,6 +387,9 @@ class TranscriptTail:
             return
         self.events += 1
         self.last_event_at = now
+        sm = PHASE_RE.match(src.name) if src is not None else None
+        if sm and (self.step is None or sm.group(1) > self.step):
+            self.step = sm.group(1)  # sub-phases run in order, so the highest one seen is the current one
         if t == "session.status":
             st = props.get("status") or {}
             self.agent_status = st.get("type")
@@ -440,7 +464,7 @@ class TranscriptTail:
     def snapshot(self, now: float) -> dict:
         return {
             "status": self.agent_status, "retry": self.retry, "model": self.model,
-            "name": self.agent, "title": self.title, "tokens": self.tokens,
+            "name": self.agent, "title": self.title, "tokens": self.tokens, "step": self.step,
             "cost": self.cost, "tps": round(self.tps(now), 1), "last_part": self.last_part,
             "last_tool": self.last_tool, "events": self.events,
             "event_age": None if self.last_event_at is None else round(now - self.last_event_at, 1),

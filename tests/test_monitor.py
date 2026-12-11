@@ -190,6 +190,60 @@ def test_host_info_named_temperatures(tmp_path):
     assert h["temp_c"] == 56.0
 
 
+def _chip(root, n, name, inputs):
+    """A fake hwmon chip: `inputs` is {"temp1": (label or None, millidegrees)}."""
+    d = root / f"hwmon{n}"
+    d.mkdir(parents=True)
+    (d / "name").write_text(name + "\n")
+    for key, (label, milli) in inputs.items():
+        (d / f"{key}_input").write_text(str(milli))
+        if label:
+            (d / f"{key}_label").write_text(label + "\n")
+    return d
+
+
+def test_superio_chip_uses_only_cpu_input(tmp_path):
+    # What a real board reports: inputs with no thermistor read 110-118 C. Only the CPU one means anything.
+    hw = tmp_path / "hwmon"
+    _chip(hw, 0, "nct6793", {"temp1": ("SYSTIN", 118000), "temp2": ("CPUTIN", 43000),
+                             "temp3": ("AUXTIN0", 33000), "temp4": ("AUXTIN1", 110000),
+                             "temp5": ("AUXTIN2", 111000)})
+    h = host_info(hwmon_root=str(hw), thermal_root=str(tmp_path / "no"))
+    assert h["temps"] == {"nct6793": 43.0}
+    assert h["temp_c"] == 43.0
+
+
+def test_superio_chip_without_labels_is_dropped(tmp_path):
+    hw = tmp_path / "hwmon"
+    _chip(hw, 0, "it8688", {"temp1": (None, 118000), "temp2": (None, 111000)})
+    h = host_info(hwmon_root=str(hw), thermal_root=str(tmp_path / "no"))
+    assert "temps" not in h
+
+
+def test_superio_chip_with_no_cpu_label_is_dropped(tmp_path):
+    hw = tmp_path / "hwmon"
+    _chip(hw, 0, "nct6775", {"temp1": ("SYSTIN", 118000), "temp2": ("AUXTIN0", 33000)})
+    h = host_info(hwmon_root=str(hw), thermal_root=str(tmp_path / "no"))
+    assert "temps" not in h
+
+
+def test_k10temp_keeps_the_max_rule_even_with_labels(tmp_path):
+    hw = tmp_path / "hwmon"
+    _chip(hw, 0, "k10temp", {"temp1": ("Tctl", 61000), "temp2": ("Tccd1", 54000)})
+    h = host_info(hwmon_root=str(hw), thermal_root=str(tmp_path / "no"))
+    assert h["temps"] == {"k10temp": 61.0}
+
+
+def test_temp_c_ignores_a_dropped_chip(tmp_path):
+    # The headline number must not come from a chip whose readings were thrown away.
+    hw = tmp_path / "hwmon"
+    _chip(hw, 0, "nct6793", {"temp1": ("SYSTIN", 118000)})
+    _chip(hw, 1, "drivetemp", {"temp1": (None, 28000)})
+    h = host_info(hwmon_root=str(hw), thermal_root=str(tmp_path / "no"))
+    assert h["temps"] == {"drivetemp": 28.0}
+    assert h["temp_c"] == 28.0
+
+
 def test_host_info_ignores_garbage_and_missing_dirs(tmp_path):
     d = tmp_path / "hwmon" / "hwmon0"
     d.mkdir(parents=True)
@@ -198,3 +252,14 @@ def test_host_info_ignores_garbage_and_missing_dirs(tmp_path):
     (d / "temp2_input").write_text("999999")  # fuera de rango
     h = host_info(hwmon_root=str(tmp_path / "hwmon"), thermal_root=str(tmp_path / "nada"))
     assert "temps" not in h and "load1" in h
+
+
+def test_transcript_tail_reports_current_step(tmp_path):
+    a, b = tmp_path / "last-phase-1a-x-pid4.jsonl", tmp_path / "last-phase-1b-x-pid4.jsonl"
+    _write(a, {"type": "session.status", "properties": {"status": {"type": "busy"}}})
+    t = TranscriptTail(tmp_path)
+    t.poll({4}, now=1.0)
+    assert t.snapshot(1.0)["step"] == "1a"
+    _write(b, {"type": "session.status", "properties": {"status": {"type": "busy"}}})
+    t.poll({4}, now=2.0)
+    assert t.snapshot(2.0)["step"] == "1b"

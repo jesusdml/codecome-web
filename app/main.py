@@ -17,6 +17,7 @@ import codecs
 import json
 import re
 import time
+from urllib.parse import urlsplit
 import unicodedata
 from datetime import datetime
 from urllib.parse import urlparse
@@ -29,13 +30,13 @@ from pydantic import BaseModel, Field
 from .auth import BAD_CODE, LOCKED, MFA_REQUIRED, OK, SESSION_TTL, Auth
 from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validate_id
 from .ledger import GROUPS, Ledger
-from .audit_view import build_audit, build_phase, models_used, project_name
+from .audit_view import build_audit, build_phase, models_used, project_name, run_record
 from . import detections
 from .docs import DocError, Docs, md_tree, read_safe
 from . import __version__, accounts, accounts_api, apikeys, archive_store, assigned, oneshot, updates, uploads
 from .archive import has_content
 from .project_cfg import ProjectNameError, clean_name as clean_project_name
-from .gates import BLOCKING, GateRunner, launch_reasons, src_has_code
+from .gates import BLOCKING, GateRunner, launch_reasons, src_has_code, workspace_extras
 from .jobs import ACTIONS, COSTED_ACTIONS, DETECT_NEEDS, FINAL, DuplicateJob, InvalidJob, JobDB, build_argv
 from .profiles import Profiles, ProfileError
 from .providers import Providers, ProviderError
@@ -203,6 +204,36 @@ def get_finding(finding_id: str):
         raise api_error(422, e.code)
 
 
+def _run_record() -> list[dict]:
+    # Read the provider names once; an unreadable providers file must not take the report down with it.
+    try:
+        names = providers.opencode_names()
+    except ProviderError:
+        names = {}
+
+    def name(raw: str) -> str:
+        prov, _, model = raw.partition("/")
+        return f"{names.get(prov, prov)}/{model}" if model else raw
+    return run_record(jobs.list_jobs(None), name)
+
+
+def _run_record_md() -> bytes:
+    """The run record as a Markdown table at the end of a downloaded report, times with their UTC offset."""
+    rows = _run_record()
+    if not rows:
+        return b""
+    cell = lambda v: re.sub(r"[|\r\n]+", " ", str(v if v not in (None, "") else "-"))  # noqa: E731
+    iso = lambda ts: "-" if ts is None else datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")  # noqa: E731
+    out = ["", "", "## Run record (written by CodeCome Web, not by the model)", "",
+           "| Job | Phase | Finding | Status | By | Started | Finished | Seconds | Profile | Model |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        out.append("| " + " | ".join(cell(v) for v in (
+            r["job"], r["action"], r["finding"], r["status"], r["requested_by"], iso(r["started_at"]),
+            iso(r["finished_at"]), r["duration"], r["profile"], r["model"])) + " |")
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
 def _assumed_md(finding: str | None = None) -> bytes:
     """What was accepted without proof, added to a downloaded document: the decision lives in the web,
     CodeCome's own markdown knows nothing of it."""
@@ -273,6 +304,7 @@ def get_report():
         r["assumed"] = {f: {"phase": ph, **m} for (f, ph), m in sorted(jobs.marks().items())}
         r["assumed_list"] = [{"finding": f, "phase": ph, **m} for (f, ph), m in sorted(jobs.marks().items())]
         r["project"] = project_name(CODECOME_ROOT)
+        r["run_record"] = _run_record()
         return r
     except DocError as e:
         raise api_error(404 if e.code == "doc_not_found" else 422, e.code)
@@ -286,7 +318,7 @@ def get_report_md():
         raise api_error(404 if e.code == "doc_not_found" else 422, e.code)
     # Download only (attachment), never rendered by the browser: it is agent-written text.
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", project_name(CODECOME_ROOT) or "codecome").strip("-") or "codecome"
-    return Response(data + _assumed_md(), media_type="text/markdown; charset=utf-8", headers={
+    return Response(data + _assumed_md() + _run_record_md(), media_type="text/markdown; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{name}-report.md"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
@@ -805,7 +837,9 @@ def get_model_lock():
         lock = _model_lock()
     except ProfileError as e:
         raise api_error(500, e.code, **e.params)
-    return {"job": lock and {"id": lock["id"], "action": lock["action"]}}
+    # `combos`: the "provider/model" ids the server refuses to change right now, so the editor can say so.
+    return {"job": lock and {"id": lock["id"], "action": lock["action"]},
+            "combos": sorted(lock["combos"]) if lock else [], "profiles": sorted(lock["profiles"]) if lock else []}
 
 
 @protected.put("/settings", dependencies=[Depends(same_origin)])
@@ -917,6 +951,7 @@ class ProviderBody(BaseModel):
     api_key: str | None = Field(default=None, max_length=apikeys.MAX_VALUE)  # write-only, see below
     color: str | None = Field(default=None, max_length=16)  # closed palette, Providers.COLORS
     create: bool = False  # the "Add provider" form: refuse an existing id instead of editing that provider
+    forget_key: bool = False  # with a new address: drop the stored key instead of typing it again
 
 
 @protected.put("/settings/providers/{provider_id}", dependencies=[Depends(same_origin)], status_code=201)
@@ -941,6 +976,23 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
     if not known and not body.api_key and not _shares_key_name(provider_id) and _key_stored(provider_id):
         # A key left under this name by a removed provider is not this one's: it goes before it exists.
         _wait_for_job(_enqueue_key_removal(provider_id, user))
+    # The stored key goes to whatever address the provider has: whoever changes the address must
+    # know the key (or give it up), or any administrator could have it sent to a server of theirs.
+    new_url = body.base_url if body.kind == "local" else None
+    rebind = bool(known and new_url and _address(new_url) != _address(known.get("base_url"))
+                  and (known.get("has_api_key") or _key_stored(provider_id)))
+    if rebind:
+        if not body.api_key and not body.forget_key:
+            raise api_error(409, "provider_key_rebind")
+        try:  # a typo must not cost the key
+            providers.check_provider(provider_id, kind=body.kind, label=body.label, base_url=body.base_url,
+                                     color=body.color)
+        except ProviderError as e:
+            raise api_error(400, e.code, **e.params)
+        _drop_key(provider_id, user)
+    # A shared key name cannot be emptied, so what is stored under it may be the other provider's: this one
+    # uses it only once the new key is really there.
+    wait_to_use = _shares_key_name(provider_id)
 
     def save(has_api_key: bool) -> None:
         try:
@@ -958,9 +1010,33 @@ def put_provider(provider_id: str, body: ProviderBody, user: str = Depends(requi
         except (DuplicateJob, InvalidJob) as e:
             oneshot.discard(SECRETS_DIR, secret)
             raise api_error(409 if isinstance(e, DuplicateJob) else 400, e.code, **e.params)
-        save(True)  # only now that the key is on its way to the worker
+        if not wait_to_use:
+            save(True)  # only now that the key is on its way to the worker
         _wait_for_job(job_id)
+        if wait_to_use and jobs.get(job_id)["status"] == "done":
+            save(True)
     return get_settings(user)
+
+
+def _address(url: str | None) -> str:
+    u = urlsplit((url or "").rstrip("/"))
+    return u._replace(scheme=u.scheme.lower(), netloc=u.netloc.lower()).geturl()
+
+
+def _drop_key(provider_id: str, user: str) -> None:
+    """Forget a provider's key before its address changes. The stored value must be confirmed gone:
+    with the worker down it would still be there, and be sent to the new address once it came back."""
+    _refuse_if_busy()
+    if not _shares_key_name(provider_id):
+        job_id = _enqueue_key_removal(provider_id, user)
+        _wait_for_job(job_id)
+        if jobs.get(job_id)["status"] != "done":
+            jobs.request_cancel(job_id)
+            raise api_error(409, "provider_key_pending")
+    try:
+        providers.forget_api_key(provider_id)
+    except ProviderError as e:
+        raise api_error(400, e.code, **e.params)
 
 
 def _provider(provider_id: str) -> dict | None:
@@ -1056,6 +1132,8 @@ class ProviderModelBody(BaseModel):
     enabled: bool = True
     # Local providers: tokens of context the endpoint really serves (Ollama's num_ctx). Omitted = keep.
     context: int | None = Field(default=None, ge=1024, le=2_000_000)
+    # Local providers: tokens the model may write in one step (a long file is cut off at this size).
+    output: int | None = Field(default=None, ge=256, le=200_000)
 
 
 @protected.put("/settings/providers/{provider_id}/models", dependencies=[Depends(same_origin)], status_code=201)
@@ -1067,7 +1145,7 @@ def put_provider_model(provider_id: str, body: ProviderModelBody, user: str = De
     _refuse_locked(model=f"{provider_id}/{body.name}")
     try:
         providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled,
-                            context=body.context)
+                            context=body.context, output=body.output)
     except ProviderError as e:
         raise api_error(400, e.code, **e.params)
     return get_settings(user)
@@ -1240,6 +1318,10 @@ def get_audit(user: str = Depends(require_user)):
                                                        "provider_ids": providers.opencode_names()})
     if mine and mine["problem"]:
         _block_launches(view, {"code": "no_profile_assigned", "params": {}})
+    # A warning, never a block. The names can be other projects' names: admins only.
+    extras = workspace_extras(CODECOME_ROOT)
+    view["warnings"] = [{"code": "workspace_extras", "params": {
+        "count": len(extras), "names": extras[:20] if _can_edit(user) else []}}] if extras else []
     return view
 
 
@@ -1303,6 +1385,10 @@ def cancel_job(job_id: int, body: CancelBody, user: str = Depends(require_user))
     # can't skip the UI's countdown-and-challenge step, not as an authorization boundary.
     if _fold(body.challenge) not in _today_day_names():
         raise api_error(422, "challenge_wrong")
+    # A key job runs in its turn, whoever asks: what Settings shows (and where a stored key is sent)
+    # counts on a queued removal or replacement happening before anything queued after it.
+    if job["action"] in ("set_api_key", "delete_api_key"):
+        raise api_error(409, "cancel_key_job")
     name = jobs.secret_name(job_id)  # read before: a queued maintenance job never gets to take it
     if not jobs.request_cancel(job_id):
         raise api_error(409, "job_not_active")

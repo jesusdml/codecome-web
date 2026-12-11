@@ -34,8 +34,11 @@ def provider_id_for(profile_name: str) -> str:
     return "ccw-" + profile_name
 
 
-def limit_for(context: int) -> dict:
-    return {"context": context, "output": min(DEFAULT_OUTPUT, context // 2)}  # opencode wants both
+def limit_for(context: int, output: int | None = None) -> dict:
+    """What opencode is told a model can hold and write in one go. The output is what the
+    administrator set for the model (a long file is cut off at this size: step finished 'length'),
+    else DEFAULT_OUTPUT; never more than half the context, which must also hold the prompt."""
+    return {"context": context, "output": min(output or DEFAULT_OUTPUT, context // 2)}  # opencode wants both
 
 
 # ===================================================================== the generator (AR-02)
@@ -207,7 +210,7 @@ def build(providers: dict, local: dict | None = None, log: Log = print) -> dict:
             continue
         sid = sids[0]
         p = providers["providers"][sid]
-        models = {m: {"limit": limit_for(v.get("context") or DEFAULT_CONTEXT)} for m, v in p["models"].items()}
+        models = {m: {"limit": limit_for(v.get("context") or DEFAULT_CONTEXT, v.get("output"))} for m, v in p["models"].items()}
         if PROVIDER_ID_RE.match(oid):
             if _braces(p["label"]) or _braces(p["base_url"]) or not URL_RE.match(p["base_url"]):
                 log(f"provider {sid}: name or address not allowed, left out")

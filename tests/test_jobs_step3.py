@@ -5,7 +5,7 @@ import time
 
 from app import jobs as jobsmod
 from app.monitor import TranscriptTail
-from app.runner import Runner, produced_files
+from app.runner import Runner, fs_clock, produced_files
 from tests.test_monitor import _write
 
 
@@ -41,19 +41,19 @@ def test_migration_adds_produced_idempotently(tmp_path):
 
 
 def test_produced_files_window_and_kinds(tmp_path):
-    def w(rel, mtime):
+    def w(rel):
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("x")
-        os.utime(f, (mtime, mtime))
-    now = time.time()
-    w("itemdb/notes/old.md", now - 100)
-    w("itemdb/notes/new.md", now + 1)
-    w("itemdb/findings/PENDING/CC-0001-a.md", now + 1)
-    w("itemdb/evidence/CC-0001/README.md", now + 1)
-    w("itemdb/reports/report.md", now + 1)
-    w("runs/phase-2-summary.md", now + 1)
-    w("src/app.py", now + 1)  # outside the watched trees
+    w("itemdb/notes/old.md")
+    time.sleep(0.05)
+    now = fs_clock(tmp_path)
+    w("itemdb/notes/new.md")
+    w("itemdb/findings/PENDING/CC-0001-a.md")
+    w("itemdb/evidence/CC-0001/README.md")
+    w("itemdb/reports/report.md")
+    w("runs/phase-2-summary.md")
+    w("src/app.py")  # outside the watched trees
     (tmp_path / "itemdb/notes/link.md").symlink_to(tmp_path / "src/app.py")
     got = {x["path"]: x["kind"] for x in produced_files(tmp_path, now)}
     assert got == {"itemdb/notes/new.md": "note", "itemdb/findings/PENDING/CC-0001-a.md": "finding",
@@ -116,3 +116,12 @@ def test_api_filters_and_validation(monkeypatch, tmp_path):
     assert c.get("/api/jobs?finding=CC-1;ls").status_code == 400
     assert c.get("/api/jobs?limit=0").status_code == 422
     assert "produced" in c.get("/api/jobs/1").json()["job"]
+
+
+def test_produced_files_include_backdated_file(tmp_path):
+    since = fs_clock(tmp_path)
+    f = tmp_path / "itemdb/notes/n.md"
+    f.parent.mkdir(parents=True)
+    f.write_text("x")
+    os.utime(f, (1, 1))  # `touch -d` cannot hide what a phase wrote
+    assert [x["path"] for x in produced_files(tmp_path, since)] == ["itemdb/notes/n.md"]

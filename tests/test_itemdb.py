@@ -4,10 +4,13 @@
 whatever front matter it carries (NaN/Infinity scalars, YAML alias bombs, oversized bodies)."""
 import json
 import math
+import os
 
+import pytest
 import yaml
 
-from app.itemdb import FINDING_MAX, ItemDB
+from app import itemdb
+from app.itemdb import FINDING_MAX, FindingNotFound, ItemDB
 from tests.test_audit import finding, put
 
 
@@ -68,3 +71,53 @@ def test_no_alias_loader_rejects_plain_yaml_aliases():
         assert False, "expected a YAMLError"
     except yaml.YAMLError:
         pass
+
+
+def test_finding_symlink_swapped_in_is_not_followed(tmp_path, monkeypatch):
+    finding(tmp_path, "PENDING", "CC-0001")
+    secret = tmp_path / "secret"
+    secret.write_text("TOPSECRET")
+    listed = itemdb._names
+
+    def swap_after_listing(fd):
+        names = listed(fd)
+        for n in names:
+            p = tmp_path / "itemdb/findings/PENDING" / n
+            p.unlink()
+            p.symlink_to(secret)
+        return names
+
+    monkeypatch.setattr(itemdb, "_names", swap_after_listing)
+    assert ItemDB(tmp_path).list_findings() == []
+    with pytest.raises(FindingNotFound):
+        ItemDB(tmp_path).raw_finding("CC-0001")
+
+
+@pytest.mark.parametrize("level", ["itemdb", "itemdb/findings", "itemdb/findings/PENDING"])
+def test_linked_folder_is_ignored(tmp_path, level):
+    finding(tmp_path / "elsewhere", "PENDING", "CC-0001")
+    link = tmp_path / "ws" / level
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path / "elsewhere" / level)
+    assert ItemDB(tmp_path / "ws").list_findings() == []
+
+
+def test_hardlinked_finding_is_skipped(tmp_path):
+    finding(tmp_path, "PENDING", "CC-0001")
+    secret = tmp_path / "secret"
+    secret.write_text("TOPSECRET")
+    os.link(secret, tmp_path / "itemdb/findings/PENDING/CC-0002.md")
+    assert [f.id for f in ItemDB(tmp_path).list_findings()] == ["CC-0001"]
+
+
+def test_fifo_finding_does_not_block(tmp_path):
+    finding(tmp_path, "PENDING", "CC-0001")
+    os.mkfifo(tmp_path / "itemdb/findings/PENDING/CC-0002.md")
+    assert [f.id for f in ItemDB(tmp_path).list_findings()] == ["CC-0001"]
+
+
+def test_windows_line_ends_still_parse(tmp_path):
+    p = tmp_path / "itemdb/findings/PENDING/CC-0007.md"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b'---\r\ntitle: "crlf"\r\n---\r\nbody\r\n')
+    assert ItemDB(tmp_path).get_finding("CC-0007").summary()["title"] == "crlf"

@@ -313,3 +313,116 @@ def test_a_phase_of_a_local_model_waits_longer_than_codecomes_default(c, tmp_pat
     prof = Profiles(tmp_path / "p.json", providers=main.providers)
     prof.write_profile("mine", phase_models={k: "Lab/m1" for k in "123456"})
     assert prof.env("mine", "phase-1")["CODECOME_BUSY_STALL_TIMEOUT"] == "1800"
+
+
+def test_model_lock_lists_combos_while_a_phase_runs(c, monkeypatch):
+    monkeypatch.setattr(main, "_model_lock", lambda: {"id": 7, "action": "phase-1", "profiles": {"b", "a"},
+                                                      "combos": {"Lab/x", "Lab/m:1"}})
+    d = c.get("/api/settings/model-lock").json()
+    assert d == {"job": {"id": 7, "action": "phase-1"}, "combos": ["Lab/m:1", "Lab/x"], "profiles": ["a", "b"]}
+
+
+def test_model_lock_empty_when_idle(c):
+    assert c.get("/api/settings/model-lock").json() == {"job": None, "combos": [], "profiles": []}
+
+
+def test_put_model_enabled_false_is_stored_off(c):
+    c.put("/api/settings/providers/lab", json={"kind": "local", "label": "Lab", "base_url": "http://localhost:11434", "create": True})
+    r = c.put("/api/settings/providers/lab/models", json={"name": "x:1", "enabled": False})
+    assert r.status_code == 201
+    assert by_id(r.json(), "lab")["models"]["x:1"]["enabled"] is False
+
+
+KEYED = {"kind": "local", "label": "Box", "base_url": "https://api.example.com/v1"}
+
+
+@pytest.fixture()
+def keyed(c, monkeypatch, tmp_path):
+    """A provider with a stored key, and a worker that finishes what it is given."""
+    monkeypatch.setattr(main, "SECRETS_DIR", tmp_path / "secrets")
+
+    def work(job_id):
+        job = main.jobs.claim_next(main.LOG_DIR)
+        name = job["params"]["name"]
+        main.jobs.finish(job["id"], "done", 0)
+        main.jobs.set_result(job["id"], {"name": name, "masked": "…1234", "set_at": 1.0})
+
+    monkeypatch.setattr(main, "_wait_for_job", work)
+    assert c.put("/api/settings/providers/Box", json={**KEYED, "api_key": "sk-test-1234"}).status_code == 201
+    return c
+
+
+def box(c):
+    return next(p for p in c.get("/api/settings").json()["providers"] if p["id"] == "Box")
+
+
+def test_base_url_change_with_stored_key_is_refused(keyed):
+    for body in ({**KEYED, "base_url": "https://evil.test/v1"}, {**KEYED, "base_url": "http://api.example.com/v1"}):
+        r = keyed.put("/api/settings/providers/Box", json=body)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "provider_key_rebind"
+    assert box(keyed)["base_url"] == KEYED["base_url"] and box(keyed)["has_api_key"]
+
+
+def test_changing_kind_does_not_get_around_it(keyed):
+    cloud = {"kind": "anthropic", "label": "Box", "base_url": None}
+    assert keyed.put("/api/settings/providers/Box", json=cloud).status_code == 201
+    r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "https://evil.test/v1"})
+    assert r.json()["detail"]["code"] == "provider_key_rebind"
+
+
+def test_base_url_change_with_new_key_is_accepted(keyed):
+    r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "https://new.test/v1", "api_key": "sk-new-9999"})
+    assert r.status_code == 201
+    assert box(keyed)["base_url"] == "https://new.test/v1" and box(keyed)["has_api_key"]
+
+
+def test_base_url_change_with_forget_key_drops_the_key(keyed):
+    r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "https://new.test/v1", "forget_key": True})
+    assert r.status_code == 201
+    p = box(keyed)
+    assert p["base_url"] == "https://new.test/v1" and not p["has_api_key"] and not p["api_key"]["set"]
+
+
+def test_the_address_stays_if_the_key_cannot_be_removed(keyed, monkeypatch):
+    monkeypatch.setattr(main, "_wait_for_job", lambda job_id: None)  # the worker is down
+    r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "https://new.test/v1", "forget_key": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "provider_key_pending"
+    assert box(keyed)["base_url"] == KEYED["base_url"] and box(keyed)["has_api_key"]
+    assert main.jobs.active_job() is None  # nothing left behind to delete the key later
+
+
+def test_a_refused_address_does_not_cost_the_key(keyed):
+    r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "ftp://{env:X}", "forget_key": True})
+    assert r.status_code == 400 and box(keyed)["has_api_key"] and box(keyed)["api_key"]["set"]
+
+
+def test_trailing_slash_and_label_edits_keep_the_key(keyed):
+    for body in ({**KEYED, "base_url": "https://API.example.com/v1/"}, {**KEYED, "label": "Other"}):
+        assert keyed.put("/api/settings/providers/Box", json=body).status_code == 201
+        assert box(keyed)["has_api_key"] and box(keyed)["api_key"]["set"]
+
+
+@pytest.mark.parametrize("action", ["set_api_key", "delete_api_key"])
+def test_a_queued_key_job_cannot_be_cancelled(c, action):
+    job = main.jobs.enqueue_maintenance(action, "ana", params={"name": "CCW_BOX_API_KEY"})
+    r = c.post(f"/api/jobs/{job}/cancel", json={"challenge": main._today_day_names().copy().pop()})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "cancel_key_job"
+    assert main.jobs.get(job)["status"] == "queued"
+
+
+def test_deleting_and_recreating_does_not_hand_the_key_to_a_new_address(keyed, monkeypatch):
+    monkeypatch.setattr(main, "_wait_for_job", lambda job_id: None)  # the worker is slow
+    assert keyed.delete("/api/settings/providers/Box").status_code == 200
+    for extra in ({"api_key": "sk-junk-0000"}, {}):  # while the removal is still queued
+        r = keyed.put("/api/settings/providers/Box", json={**KEYED, "base_url": "https://evil.test/v1", **extra})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "jobs_active"
+    assert not any(p["id"] == "Box" for p in keyed.get("/api/settings").json()["providers"])
+
+
+def test_a_shared_key_name_is_not_used_before_the_new_key_is_stored(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "SECRETS_DIR", tmp_path / "secrets")
+    monkeypatch.setattr(main, "_shares_key_name", lambda pid: True)  # two ids from before 1.2.4
+    monkeypatch.setattr(main, "_wait_for_job", lambda job_id: None)  # the worker is down
+    assert c.put("/api/settings/providers/Box", json=KEYED).status_code == 201
+    assert c.put("/api/settings/providers/Box", json={**KEYED, "api_key": "sk-junk-0000"}).status_code == 201
+    assert not box(c)["has_api_key"]

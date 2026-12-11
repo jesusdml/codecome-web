@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
+import re
 import json
 import math
 import os
@@ -231,3 +232,42 @@ def test_report_markdown_download_is_an_attachment(api, tmp_path):
     assert r.headers["content-disposition"].startswith("attachment;") and 'report.md"' in r.headers["content-disposition"]
     (tmp_path / "ws" / "itemdb" / "reports" / "report.md").unlink()
     assert api.get("/api/report.md").status_code == 404
+
+
+def test_report_generated_day_parsed(tmp_path):
+    root = ws(tmp_path)
+    (root / "itemdb" / "reports" / "report.md").write_text("# Report\n\n**Generated:** 2026-01-01 14:30\n\ntext\n")
+    assert Docs(root).report()["generated_day"] == "2026-01-01"
+
+
+def test_report_without_generated_line(tmp_path):
+    assert Docs(ws(tmp_path)).report()["generated_day"] is None
+
+
+def test_report_md_ends_with_run_record(api, monkeypatch):
+    rows = [{"job": 7, "action": "phase-4", "finding": "CC-0001", "status": "cancelled", "requested_by": "a|b",
+             "profile": "p", "started_at": 1000.0, "finished_at": 1030.0, "duration": 30, "model": "Lab/x"}]
+    monkeypatch.setattr(main, "_run_record", lambda: rows)
+    api.post("/api/login", json={"username": "ana", "password": PW})
+    body = api.get("/api/report.md").text
+    tail = body.split("## Run record (written by CodeCome Web, not by the model)")[1]
+    row = next(line for line in tail.splitlines() if line.startswith("| 7 |"))
+    assert row.startswith("| 7 | phase-4 | CC-0001 | cancelled | a b |")  # "|" in a name cannot break the table
+    assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", row)  # time with its UTC offset
+    assert api.get("/api/report").json()["run_record"] == rows
+
+
+def test_report_generated_day_ignores_a_date_on_a_later_line(tmp_path):
+    root = ws(tmp_path)
+    (root / "itemdb" / "reports" / "report.md").write_text("# Report\n\nGenerated:\n\n```\n2026-01-01\n```\n")
+    assert Docs(root).report()["generated_day"] is None
+
+
+def test_report_survives_an_unreadable_providers_file(api, monkeypatch):
+    from app.providers import ProviderError
+
+    def boom():
+        raise ProviderError("providers_invalid", reason="structure")
+    monkeypatch.setattr(main.providers, "opencode_names", boom)
+    api.post("/api/login", json={"username": "ana", "password": PW})
+    assert api.get("/api/report").status_code == 200 and api.get("/api/report.md").status_code == 200

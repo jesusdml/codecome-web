@@ -4,6 +4,7 @@ import { html, h } from "/static/js/lib.js";
 import { Icon } from "/static/js/components/Icon.js";
 import { api } from "/static/js/api.js";
 import { t, errText } from "/static/js/i18n.js";
+import { phaseName, jstatus, secs } from "/static/js/format.js";
 import { usePoll } from "/static/js/poll.js";
 import { CastFrames } from "/static/js/components/CastFrames.js";
 import { PageHero } from "/static/js/components/PageHero.js";
@@ -59,6 +60,35 @@ export function Markdown({ tree, recs, casts }) {
 
 const kb = n => n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
 
+// What the web itself recorded about the runs (not the model's text): who, when, how long, which model.
+function RunRecord({ rows }) {
+  if (!rows || !rows.length) return null;
+  const when = ts => ts == null ? "—" : new Date(ts * 1000).toLocaleString();
+  return html`<section class="runrecord">
+    <h2>${t("report.run_record_title")}</h2>
+    <p class="small mut">${t("report.run_record_note")}</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>#</th><th>${t("report.col_phase")}</th><th>${t("report.col_by")}</th><th>${t("report.col_started")}</th>
+        <th>${t("report.col_duration")}</th><th>${t("report.col_status")}</th><th>${t("report.col_model")}</th></tr></thead>
+      <tbody>${rows.map(r => html`<tr key=${r.job}>
+        <td><a href=${"#/job/" + r.job}>#${r.job}</a></td>
+        <td>${phaseName(r.action)}${r.finding ? " · " + r.finding : ""}</td>
+        <td>${r.requested_by || "—"}</td><td>${when(r.started_at)}</td>
+        <td>${r.duration == null ? "—" : secs(r.duration)}</td><td>${jstatus(r.status)}</td>
+        <td class="mono">${r.model || r.profile || "—"}</td></tr>`)}</tbody>
+    </table></div>
+  </section>`;
+}
+
+// The report's own "Generated:" day against the day the file was really written (local or UTC day).
+function dayMismatch(d) {
+  if (!d.generated_day) return null;
+  const at = new Date(d.mtime * 1000), pad = n => String(n).padStart(2, "0");
+  const local = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  const utc = at.toISOString().slice(0, 10);
+  return d.generated_day === local || d.generated_day === utc ? null : { said: d.generated_day, real: local };
+}
+
 export function Report() {
   const { data: d, error } = usePoll(() => api("/api/report"), 15000);
   if (error && !d) {
@@ -79,6 +109,7 @@ export function Report() {
       term=${{ title: "~/codecome — reports", cmd: "cat itemdb/reports/report.md",
         lines: [["# CodeCome Report", "tc-dim"], [kb(d.size), "cmd"], [`recordings: ${(d.casts || d.recordings || []).length}`, "tc-blue"],
                 [`assumed: ${Object.keys(d.assumed || {}).length}`, "tc-yellow"]] }} />
+    ${(() => { const m = dayMismatch(d); return m && html`<div class="warnbox" role="status"><${Icon} name="warn" /> ${t("report.generated_mismatch", m)}</div>`; })()}
     ${(ASSUMED = d.assumed || {}, null)}
     ${!!(d.assumed_list || []).length && html`<section class="assumebox">
       <b><${Icon} name="warn" /> ${t("report.assumed_title")}</b>
@@ -87,5 +118,6 @@ export function Report() {
         <div class="why">${a.reason}</div></div>`)}
     </section>`}
     <${Markdown} tree=${d.tree} recs=${d.recordings} casts=${d.casts} />
+    <${RunRecord} rows=${d.run_record} />
   </article>`;
 }

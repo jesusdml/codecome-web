@@ -70,6 +70,9 @@ Not bugs to report, but what to know before installing (the README's "Known limi
   limits accidents, it is not a boundary.
 - A compromised web process can still change a provider's address in `providers.json` and so redirect the key
   that provider uses; binding each key to its address is planned.
+- The web will not change the address of a provider with a saved key unless the key is typed again or
+  given up. That stops an administrator redirecting another's key from Settings; it is not a boundary
+  against a phase or a compromised web process, which can rewrite the files.
 - Two-step sign-in protects against someone who has a password, not against a compromised worker: the TOTP
   secrets are stored in the web's users file, which the worker cannot read by file permissions but can through
   `docker`.

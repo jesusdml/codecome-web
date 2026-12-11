@@ -38,7 +38,9 @@ LABEL_RE_MAX = 60
 KINDS = ("local", "anthropic", "mock")
 BASE_URL_RE = re.compile(r"^https?://[^\s]{1,250}$")
 MOCK_ID = "mock"
+MODELS_MAX = 300  # models per provider a new one may be added to (an existing file with more still loads)
 CONTEXT_MIN, CONTEXT_MAX = 1024, 2_000_000  # what a local model may be told it can hold (ProviderModelBody)
+OUTPUT_MIN, OUTPUT_MAX = 256, 200_000  # what a local model may be told it can write in one step
 # opencode keeps these two ids for itself: a local provider is never recorded under them
 RESERVED_OPENCODE_IDS = ("anthropic", "test")
 # A provider's own colour (user, 2026-11-30: picked at creation, not hashed from the id - with
@@ -93,6 +95,9 @@ def _check_model(name, m, *, kind: str) -> dict:
     ctx = m.get("context")  # only local models have one; a bad value in the file is left out, not an error
     if kind == "local" and type(ctx) is int and CONTEXT_MIN <= ctx <= CONTEXT_MAX:
         out["context"] = ctx
+    outp = m.get("output")  # same rule as the context: a bad value in the file is left out
+    if kind == "local" and type(outp) is int and OUTPUT_MIN <= outp <= OUTPUT_MAX:
+        out["output"] = outp
     return out
 
 
@@ -221,12 +226,10 @@ class Providers:
             raise ProviderError("provider_not_launchable", name=provider_id)
         return f"{p['opencode_provider_id']}/{model}"
 
-    def write_provider(self, provider_id: str, *, kind: str, label: str, base_url: str | None,
-                       has_api_key: bool = False, color: str | None = None) -> dict:
-        """Add or edit a provider's own identity (never its models - see set_model/remove_model).
-        Refuses to touch the fixed "mock" provider. `color` is picked by the admin (closed
-        palette, COLORS) - omit it to keep whatever the provider already had (or the default, for
-        a new one)."""
+    @staticmethod
+    def check_provider(provider_id: str, *, kind: str, label: str, base_url: str | None,
+                       color: str | None = None) -> None:
+        """The checks on what the admin typed, for a caller that must know before it changes anything."""
         if provider_id == MOCK_ID:
             raise ProviderError("providers_invalid", reason="mock_readonly", name=provider_id)
         if not ID_RE.fullmatch(provider_id) or provider_id.endswith((" ", ".")):
@@ -246,6 +249,14 @@ class Providers:
             raise ProviderError("providers_invalid", reason="label", name=provider_id)
         if color is not None and color not in COLORS:
             raise ProviderError("providers_invalid", reason="color", name=provider_id)
+
+    def write_provider(self, provider_id: str, *, kind: str, label: str, base_url: str | None,
+                       has_api_key: bool = False, color: str | None = None) -> dict:
+        """Add or edit a provider's own identity (never its models - see set_model/remove_model).
+        Refuses to touch the fixed "mock" provider. `color` is picked by the admin (closed
+        palette, COLORS) - omit it to keep whatever the provider already had (or the default, for
+        a new one)."""
+        self.check_provider(provider_id, kind=kind, label=label, base_url=base_url, color=color)
         d = self._read()
         if provider_id not in d["providers"]:
             from . import apikeys
@@ -337,15 +348,20 @@ class Providers:
         return ["providers.json: opencode ids assigned"]
 
     def set_model(self, provider_id: str, model: str, *, label: str | None = None,
-                 enabled: bool = True, context: int | None = None) -> None:
+                 enabled: bool = True, context: int | None = None, output: int | None = None) -> None:
         """Add or edit one model entry under a provider (admin only, manual entry for now - auto
         discovery is a later step, docs/TODO.md)."""
         d = self._read()
         if provider_id not in d["providers"]:
             raise ProviderError("provider_not_found", name=provider_id)
         existing = d["providers"][provider_id]["models"].get(model, {})
+        # Write-time cap, so "tick all" on a huge API cannot bloat the file. Editing one already there is always fine.
+        if not existing and len(d["providers"][provider_id]["models"]) >= MODELS_MAX:
+            raise ProviderError("provider_models_full", max=MODELS_MAX)
         if context is not None and not (type(context) is int and CONTEXT_MIN <= context <= CONTEXT_MAX):
             raise ProviderError("providers_invalid", reason="model_context", name=model)
+        if output is not None and not (type(output) is int and OUTPUT_MIN <= output <= OUTPUT_MAX):
+            raise ProviderError("providers_invalid", reason="model_output", name=model)
         entry = {
             "label": label if label is not None else existing.get("label", model[:LABEL_RE_MAX]),
             "enabled": enabled,
@@ -353,6 +369,9 @@ class Providers:
         keep = context if context is not None else existing.get("context")  # omitted = keep what it had
         if keep is not None:
             entry["context"] = keep
+        keep_out = output if output is not None else existing.get("output")  # omitted = keep
+        if keep_out is not None:
+            entry["output"] = keep_out
         d["providers"][provider_id]["models"][model] = entry
         clean = _validate(d)
         p = clean["providers"][provider_id]

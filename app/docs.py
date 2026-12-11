@@ -201,7 +201,9 @@ class Docs:
             raise DocError("doc_unreadable")
         raw = read_safe(p, DOC_MAX)
         st = p.lstat()
+        gen = re.search(r"(?im)^[^\w\n]*generated[^\w\n]*(\d{4}-\d{2}-\d{2})", raw[:8192].decode("utf-8", "replace"))
         return {"path": "itemdb/reports/report.md", "size": len(raw), "mtime": st.st_mtime,
+                "generated_day": gen.group(1) if gen else None,
                 "tree": md_tree(raw.decode("utf-8", "replace")), "recordings": self.recordings(),
                 "casts": self.casts()}
 

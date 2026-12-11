@@ -95,9 +95,9 @@ def _kind(rel: str) -> str:
 
 
 def fs_clock(root: Path) -> float | None:
-    """Current time as the filesystem under `root` would stamp a file's mtime.
+    """Current time as the filesystem under `root` would stamp a change to a file (its ctime).
 
-    Do not compare mtimes against time.time(): Linux stamps inodes from the coarse realtime
+    Do not compare file times against time.time(): Linux stamps inodes from the coarse realtime
     clock, which only advances on timer ticks (10 ms at HZ=100, observed up to ~20 ms behind on
     WSL2). A file written right after a time.time() start can therefore look OLDER than the start
     and be missed. Network/foreign filesystems may use another clock altogether. Stamping an
@@ -106,13 +106,14 @@ def fs_clock(root: Path) -> float | None:
     """
     try:
         with tempfile.TemporaryFile(dir=root) as f:
-            return os.fstat(f.fileno()).st_mtime
+            return os.fstat(f.fileno()).st_ctime
     except OSError:
         return None
 
 
 def produced_files(root: Path, since: float) -> list[dict]:
-    """Files under itemdb/ and runs/ modified since the job started.
+    """Files under itemdb/ and runs/ changed since the job started. By ctime: the kernel sets it,
+    so a phase cannot hide a file by giving it an old date (`touch -d`).
 
     Valid only because there is ONE worker and one job at a time: any change in the window
     belongs to this job. Symlinks are skipped (the agent writes here, we must not follow it out).
@@ -125,7 +126,7 @@ def produced_files(root: Path, since: float) -> list[dict]:
             for n in filenames:
                 p = Path(dirpath) / n
                 try:
-                    if p.is_symlink() or p.stat().st_mtime < since:
+                    if p.is_symlink() or p.stat().st_ctime < since:
                         continue
                 except OSError:
                     continue

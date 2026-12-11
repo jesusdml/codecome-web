@@ -17,13 +17,16 @@ const phaseLabel = k => has(`phase.${k}.title`) ? `${k} · ${t(`phase.${k}.title
 function Kpis({ usage, jobs, matrix }) {
   const tot = usage.total;
   const saved = tot.cost_uncached > 0 ? 1 - tot.cost / tot.cost_uncached : 0;
+  // With no price at all (many API and local models) there is no money to compare: say the tokens instead of 0 %.
+  const noMoney = tot.steps > 0 && !(tot.cost_uncached > 0);
   const machine = jobs.reduce((a, j) => a + (j.started_at ? ((j.finished_at || Date.now() / 1000) - j.started_at) : 0), 0);
   const live = matrix.filter(r => !r.discarded);
   const proven = live.filter(r => r.status === "CONFIRMED" || r.status === "EXPLOITED").length;
   const tiles = [
     ["dash.cost", usd(tot.cost), tot.unpriced_steps ? t("dash.unpriced", { n: tot.unpriced_steps })
       : t("dash.uncached", { v: usd(tot.cost_uncached) })],
-    ["dash.saved", Math.round(saved * 100) + "%", t("dash.saved_hint")],
+    noMoney ? ["dash.tk.cache_read", num(tot.tokens.cache_read || 0), t("dash.cache_tokens_hint")]
+      : ["dash.saved", Math.round(saved * 100) + "%", t("dash.saved_hint")],
     ["dash.tokens", num(sumTk(tot.tokens)), t("dash.steps", { n: tot.steps })],
     ["dash.machine", secs(machine), t("dash.jobs", { n: jobs.length })],
     ["dash.findings", `${proven} / ${live.length}`, t("dash.findings_hint")],

@@ -216,3 +216,81 @@ def test_done_says_when_the_latest_run_did_not_end_well(tmp_path):
     assert (by["6"]["status"], by["6"]["last_failed"]) == ("done", None)  # recovered
     cell = next(r for r in d["matrix"] if r["id"] == "CC-0001")["p4"]
     assert (cell["status"], cell["last_failed"]) == ("done", "interrupted")
+
+
+# --- B2: re-running phase 1 over files of an earlier run ------------------------------------------
+
+def _age(root, t):
+    for p in root.rglob("*"):
+        if p.is_file():
+            os.utime(p, (t, t))
+
+
+def _rerun_job(started, step=None, status="running", finished=None):
+    j = job(5, "phase-1", status)
+    j.update(started_at=started, finished_at=finished)
+    if step:
+        j["live"] = {"agent": {"step": step}}
+    return j
+
+
+def test_rerun_with_live_step_marks_that_step_running(tmp_path):
+    phase1a(tmp_path); phase1b(tmp_path); phase1c(tmp_path)
+    s = st(audit.derive(tmp_path, [_rerun_job(2000.0, "1b")]))
+    assert (s["1a"], s["1b"], s["1c"]) == ("done", "running", "none")
+
+
+def test_rerun_without_live_step_ignores_files_older_than_job_start(tmp_path):
+    phase1a(tmp_path); phase1b(tmp_path); phase1c(tmp_path)
+    _age(tmp_path, 1000.0)
+    s = st(audit.derive(tmp_path, [_rerun_job(2000.0)]))
+    assert (s["1a"], s["1b"], s["1c"]) == ("running", "none", "none")
+
+
+def test_rerun_counts_files_written_after_start(tmp_path):
+    phase1a(tmp_path); phase1b(tmp_path); phase1c(tmp_path)
+    _age(tmp_path, 1000.0)
+    for p in (tmp_path / "itemdb/notes").glob("*"):
+        if p.name in ("target-profile.md", "build-model.md", "codeql-plan.yml"):
+            os.utime(p, (3000.0, 3000.0))
+    os.utime(tmp_path / "runs/phase-1a-summary-2026.md", (3000.0, 3000.0))
+    s = st(audit.derive(tmp_path, [_rerun_job(2000.0)]))
+    assert (s["1a"], s["1b"]) == ("done", "running")
+
+
+def test_queued_rerun_keeps_previous_rule(tmp_path):
+    phase1a(tmp_path)
+    s = st(audit.derive(tmp_path, [job(1, "phase-1", "queued")]))
+    assert (s["1a"], s["1b"]) == ("done", "queued")
+
+
+def test_external_false_for_files_of_a_cancelled_web_run(tmp_path):
+    phase1a(tmp_path)
+    _age(tmp_path, 1500.0)
+    j = _rerun_job(1400.0, status="cancelled", finished=1600.0)
+    a = audit.derive(tmp_path, [j])["phases"][0]["steps"][0]
+    assert a["status"] == "done" and a["external"] is False
+
+
+def test_external_true_for_manual_make(tmp_path):
+    phase1a(tmp_path)
+    _age(tmp_path, 9000.0)
+    j = _rerun_job(1400.0, status="cancelled", finished=1600.0)
+    a = audit.derive(tmp_path, [j])["phases"][0]["steps"][0]
+    assert a["status"] == "done" and a["external"] is True
+
+
+def test_rerun_one_fresh_file_is_not_the_whole_step(tmp_path):
+    # Only one file of 1a was rewritten after the start: the rest still belongs to the earlier run.
+    phase1a(tmp_path); phase1b(tmp_path); phase1c(tmp_path)
+    _age(tmp_path, 1000.0)
+    os.utime(tmp_path / "itemdb/notes/target-profile.md", (3000.0, 3000.0))
+    s = st(audit.derive(tmp_path, [_rerun_job(2000.0)]))
+    assert (s["1a"], s["1b"]) == ("running", "none")
+
+
+def test_external_false_when_a_done_job_exists_even_if_files_are_older(tmp_path):
+    phase1a(tmp_path)
+    _age(tmp_path, 9000.0)
+    j = _rerun_job(1400.0, status="done", finished=1600.0)
+    assert audit.derive(tmp_path, [j])["phases"][0]["steps"][0]["external"] is False

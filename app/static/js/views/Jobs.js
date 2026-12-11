@@ -10,6 +10,8 @@ import { PageHero } from "/static/js/components/PageHero.js";
 import { usePoll } from "/static/js/poll.js";
 import { secs, mb, rate, chip, phaseName, profileName, jstatus, reasonText, LSTATE } from "/static/js/format.js";
 
+const KEY_JOBS = ["set_api_key", "delete_api_key"];  // the server refuses to cancel these
+
 export function Jobs() {
   // Debug view: the list of runs. Phases are launched only from the Journey.
   const { data: d, error } = usePoll(() => api("/api/jobs"), 2000);
@@ -104,7 +106,8 @@ export function Job({ id }) {
         ...(j.exit_code != null ? [["exit:", "tc-dim", String(j.exit_code)]] : [])] : [] }} />
     ${error && !d && html`<p class="c-bad">${error.message}</p>`}
     ${d && html`<${Pulse} j=${d.job} worker=${d.worker} />`}
-    ${j && j.status === "queued" && !j.action.startsWith("phase-") && html`<${EmergencyStop} job=${j.id} />`}
+    ${j && j.status === "queued" && !j.action.startsWith("phase-") && !KEY_JOBS.includes(j.action)
+      && html`<${EmergencyStop} job=${j.id} />`}
     <h2>${t("job.output")}</h2>
     <${Log} id=${id} />`;
 }

@@ -172,3 +172,10 @@ def test_the_effective_path_lives_under_the_workers_home(tmp_path):
     assert oc.effective_path(tmp_path) == tmp_path / ".codecome-web" / "opencode.json"
     assert oc.local_path({"CODECOME_OPENCODE_LOCAL": "/x/y.json"}).as_posix() == "/x/y.json"
     assert oc.local_path({}) == oc.LOCAL_DEFAULT
+
+
+def test_the_output_limit_is_the_models_own_and_never_more_than_half_the_context():
+    assert oc.limit_for(65536) == {"context": 65536, "output": oc.DEFAULT_OUTPUT}
+    assert oc.limit_for(262144, 32768) == {"context": 262144, "output": 32768}
+    assert oc.limit_for(8192, 32768) == {"context": 8192, "output": 4096}  # half of what it can hold
+    assert oc.limit_for(8192, None)["output"] == 4096

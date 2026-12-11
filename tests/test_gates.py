@@ -11,7 +11,7 @@ from app import gates as gates_mod
 from app import main
 from app.auth import Auth, hash_password
 from app.gates import (BLOCKING, EVIDENCE_TEMPLATE_MARKERS, NOTES_FOR_2, README_MAX, GateResult, GateRunner,
-                       launch_reasons)
+                       launch_reasons, workspace_extras)
 from app.itemdb import ItemDB
 from app.jobs import JobDB
 from tests.conftest import complete_profiles
@@ -299,3 +299,18 @@ def test_existing_errors_keep_their_codes(api, monkeypatch):
 def test_post_without_session_is_401(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "auth", Auth({"ana": "x"}, b"k" * 32))
     assert TestClient(main.app).post("/api/jobs", json={"action": "phase-1"}).status_code == 401
+
+
+def test_workspace_extras_finds_leftover_source_folders(tmp_path):
+    for n in ("src.old-project", "src-copy", "archive-mock-1", "itemdb.bak", "notes.orig"):
+        (tmp_path / n).mkdir()
+    assert workspace_extras(tmp_path) == ["archive-mock-1", "itemdb.bak", "notes.orig", "src-copy", "src.old-project"]
+
+
+def test_workspace_extras_ignores_codecome_entries_and_symlinks(tmp_path):
+    for n in ("src", "itemdb", "runs", "sandbox", "archive", "tools"):
+        (tmp_path / n).mkdir()
+    (tmp_path / "src.txt").write_text("a file, not a folder")
+    (tmp_path / "src.link").symlink_to(tmp_path / "tools")
+    assert workspace_extras(tmp_path) == []
+    assert workspace_extras(tmp_path / "missing") == []

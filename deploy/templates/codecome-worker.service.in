@@ -22,7 +22,7 @@ Environment=CODECOME_PRICES=@PREFIX@/config/prices.json
 # API keys: a 0600 file owned by the worker's user, unreadable by the web.
 EnvironmentFile=-@WORKER_HOME@/worker.env
 ExecStart=@PREFIX@/.venv/bin/python @PREFIX@/worker.py
-Restart=on-failure
+Restart=always
 RestartSec=5
 TimeoutStopSec=30
 NoNewPrivileges=true

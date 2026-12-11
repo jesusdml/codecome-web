@@ -9,7 +9,9 @@ Findings are Markdown files with a YAML header, stored in
 from __future__ import annotations
 
 import math
+import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,10 +97,53 @@ def validate_id(finding_id: str) -> str:
     return finding_id
 
 
-def _parse(path: Path, status: str) -> Finding:
-    if path.stat().st_size > FINDING_MAX:  # CC-0004: no cap before meant any size would be read
-        raise yaml.YAMLError("finding_too_large")
-    text = path.read_text(encoding="utf-8")
+# The agent writes in itemdb/ and the web reads it: every level is opened without following links,
+# so nothing it swaps in (even between listing and reading) can point the web at another file.
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _open_dir(name, parent: int | None = None) -> int | None:
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=parent)
+    except OSError:
+        return None
+
+
+def _names(dir_fd: int) -> list[str]:
+    try:
+        with os.scandir(dir_fd) as it:
+            return sorted(e.name for e in it if e.name.startswith("CC-") and e.name.endswith(".md"))
+    except OSError:
+        return []
+
+
+def _read(name: str, dir_fd: int) -> bytes | None:
+    """A regular file with one name and a sane size, or None."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > FINDING_MAX:
+            return None
+        chunks, left = [], FINDING_MAX + 1
+        while left > 0:
+            b = os.read(fd, min(65536, left))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+        data = b"".join(chunks)
+        return data if len(data) <= FINDING_MAX else None  # CC-0004: it can grow while read
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _parse(name: str, data: bytes, status: str) -> Finding:
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     m = _FRONTMATTER_RE.match(text)
     if m:
         meta = yaml.load(m.group(1), Loader=_NoAliasLoader) or {}  # CC-0004: no YAML aliases
@@ -107,9 +152,9 @@ def _parse(path: Path, status: str) -> Finding:
         meta, body = {}, text
     if not isinstance(meta, dict):
         meta = {}
-    fid = str(meta.get("id") or path.stem.split("_")[0].split("-slug")[0])
+    fid = str(meta.get("id") or name[:-len(".md")].split("_")[0].split("-slug")[0])
     # The file name's id wins when the header is malformed.
-    name_id = re.match(r"(CC-\d+)", path.name)
+    name_id = re.match(r"(CC-\d+)", name)
     if name_id:
         fid = name_id.group(1)
     return Finding(id=fid, status=status, meta=meta, body=body)
@@ -117,24 +162,41 @@ def _parse(path: Path, status: str) -> Finding:
 
 class ItemDB:
     def __init__(self, root: Path):
-        self.findings_dir = Path(root).resolve() / "itemdb" / "findings"
+        self.root = Path(root).resolve()
 
     def _files(self):
-        for status in STATUSES:
-            d = self.findings_dir / status
-            if d.is_dir():
-                for p in sorted(d.glob("CC-*.md")):
-                    if p.is_file() and not p.is_symlink():
-                        yield status, p
+        """(status, name, folder descriptor) of each candidate; read it before asking for the next."""
+        top = _open_dir(self.root)
+        itemdb = None if top is None else _open_dir("itemdb", top)
+        findings = None if itemdb is None else _open_dir("findings", itemdb)
+        try:
+            if findings is None:
+                return
+            for status in STATUSES:
+                d = _open_dir(status, findings)
+                if d is None:
+                    continue
+                try:
+                    for name in _names(d):
+                        yield status, name, d
+                finally:
+                    os.close(d)
+        finally:
+            for fd in (findings, itemdb, top):
+                if fd is not None:
+                    os.close(fd)
 
     def list_findings(self, status: str | None = None) -> list[Finding]:
         out = []
-        for st, p in self._files():
+        for st, name, d in self._files():
             if status and st != status:
                 continue
+            data = _read(name, d)
+            if data is None:
+                continue
             try:
-                out.append(_parse(p, st))
-            except (OSError, yaml.YAMLError, UnicodeDecodeError):
+                out.append(_parse(name, data, st))
+            except (yaml.YAMLError, UnicodeDecodeError):
                 continue  # one broken file does not break the list
         return out
 
@@ -149,12 +211,12 @@ class ItemDB:
         """The finding's file exactly as on disk (name, bytes), for "Download .md". Same file the
         detail view shows: the first one whose name starts with the id, folders in STATUSES order."""
         validate_id(finding_id)
-        for _, p in self._files():
-            m = re.match(r"(CC-\d+)", p.name)
+        for _, name, d in self._files():
+            m = re.match(r"(CC-\d+)", name)
             if m and m.group(1) == finding_id:
-                if p.stat().st_size > FINDING_MAX:
-                    raise FindingNotFound(finding_id)  # never serve an absurd file (CC-0004)
-                return p.name, p.read_bytes()
+                data = _read(name, d)
+                if data is not None:
+                    return name, data
         raise FindingNotFound(finding_id)
 
     def counts(self) -> dict[str, int]:

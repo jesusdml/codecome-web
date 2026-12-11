@@ -37,3 +37,16 @@ export function launchError(e) {
   if (r.code === "gate_unavailable") p.reason = t("reason.gate_unavailable." + p.reason);
   return has("reason." + r.code) ? t("reason." + r.code, p) : e.message;
 }
+
+// Token counts the way the Settings page says them: 262144 -> "256K", 98304 -> "96K", odd ones "≈98K".
+export function tok(n) {
+  n = Number(n) || 0;
+  if (n >= 1048576 && n % 1048576 === 0) return (n / 1048576) + "M";
+  if (n >= 1024 && n % 1024 === 0) return (n / 1024) + "K";
+  return n >= 1024 ? "≈" + Math.round(n / 1024) + "K" : String(n);
+}
+// What a local model really gets as output: the server never allows more than half the context.
+export function effOut(m) {
+  const set = m.output || 4096, cap = Math.floor((m.context || 65536) / 2);
+  return { value: Math.min(set, cap), capped: set > cap, set };
+}

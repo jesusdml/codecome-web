@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.runner import fs_clock
 from app import apikeys, opencode_cfg, redact
 
 REPO = Path(__file__).resolve().parent.parent
@@ -149,21 +150,36 @@ def test_the_pump_writes_the_output_without_the_keys(tmp_path):
 
 def test_what_a_phase_wrote_is_cleaned_without_following_links(tmp_path):
     root = tmp_path / "ws"
-    for rel in ("itemdb/notes/new.md", "tmp/t.jsonl", "itemdb/notes/old.md", "src/code.py"):
+    def write(rel):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(b"\xff " + LAB.encode())
-    os.utime(root / "itemdb/notes/old.md", (1, 1))
+
+    write("itemdb/notes/old.md")
+    time.sleep(0.05)
+    since = fs_clock(root)
+    for rel in ("itemdb/notes/new.md", "tmp/t.jsonl", "src/code.py"):
+        write(rel)
     outside = tmp_path / "outside"
     outside.write_text(LAB)
     (root / "runs").mkdir()
     (root / "runs" / "link").symlink_to(outside)
     os.link(outside, root / "runs" / "hard")
     said = []
-    assert redact.scrub_tree(root, ("tmp", "itemdb", "runs"), time.time() - 60, R, log=said.append) == 2
+    assert redact.scrub_tree(root, ("tmp", "itemdb", "runs"), since, R, log=said.append) == 2
     assert (root / "itemdb/notes/new.md").read_bytes() == b"\xff [redacted:LAB]"
     assert outside.read_text() == LAB and LAB in (root / "itemdb/notes/old.md").read_text(errors="replace")
     assert LAB in (root / "src/code.py").read_text(errors="replace")
     assert any("not checked" in m for m in said)
+
+
+def test_backdated_file_is_still_scrubbed(tmp_path):
+    since = fs_clock(tmp_path)
+    (tmp_path / "tmp").mkdir()
+    f = tmp_path / "tmp/t.jsonl"
+    f.write_text(LAB)
+    os.utime(f, (1, 1))  # `touch -d`: the modification date lies, the change time does not
+    assert redact.scrub_tree(tmp_path, ("tmp",), since, R, log=lambda m: None) == 1
+    assert LAB not in f.read_text()
 
 
 def test_old_logs_are_cleaned_once(tmp_path):

@@ -249,3 +249,58 @@ def test_a_local_provider_cannot_claim_opencodes_own_ids_and_the_mock_is_always_
     d = Providers(f).snapshot()["providers"]
     assert d["Sneaky"]["opencode_provider_id"] is None and d["Other"]["opencode_provider_id"] is None
     assert d["mock"]["opencode_provider_id"] == "test"
+
+
+def test_a_model_keeps_its_max_output_like_its_context(tmp_path):
+    from app.providers import ProviderError
+    pr = Providers(tmp_path / "providers.json")
+    pr.write_provider("Lab", kind="local", label="Lab", base_url="http://gpu.lan:11434/v1")
+    pr.set_model("Lab", "qwen", context=65536, output=16384)
+    pr.set_model("Lab", "qwen", context=131072)  # changing the context keeps the output
+    m = pr.snapshot()["providers"]["Lab"]["models"]["qwen"]
+    assert m["context"] == 131072 and m["output"] == 16384
+    pr.set_model("Lab", "qwen", label="Qwen")  # omitted = keep
+    assert pr.snapshot()["providers"]["Lab"]["models"]["qwen"]["output"] == 16384
+    pr.set_model("Lab", "plain")
+    assert "output" not in pr.snapshot()["providers"]["Lab"]["models"]["plain"]
+    for bad in (10, 300_000, True, 1.5):
+        with pytest.raises(ProviderError):
+            pr.set_model("Lab", "qwen", output=bad)
+    assert pr.snapshot()["providers"]["Lab"]["models"]["qwen"]["output"] == 16384
+
+
+def _full(tmp_path, n):
+    from app.providers import MODELS_MAX  # noqa: F401
+    providers = Providers(tmp_path / "providers.json")
+    providers.write_provider("big", kind="local", label="Big", base_url="http://localhost:11434")
+    for i in range(n):
+        providers.set_model("big", f"m{i}")
+    return providers
+
+
+def test_set_model_refuses_new_model_over_cap(tmp_path):
+    from app.providers import MODELS_MAX, ProviderError
+    providers = _full(tmp_path, MODELS_MAX)
+    with pytest.raises(ProviderError) as e:
+        providers.set_model("big", "one-more")
+    assert e.value.code == "provider_models_full" and e.value.params == {"max": MODELS_MAX}
+
+
+def test_set_model_edits_existing_model_at_cap(tmp_path):
+    from app.providers import MODELS_MAX
+    providers = _full(tmp_path, MODELS_MAX)
+    providers.set_model("big", "m0", enabled=False)
+    big = next(p for p in providers.admin_view()["providers"] if p["id"] == "big")
+    assert big["models"]["m0"]["enabled"] is False and len(big["models"]) == MODELS_MAX
+
+
+def test_file_over_cap_still_loads(tmp_path):
+    import json
+    from app.providers import MODELS_MAX
+    providers = _full(tmp_path, 3)
+    path = tmp_path / "providers.json"
+    d = json.loads(path.read_text())
+    d["providers"]["big"]["models"] = {f"m{i}": {"label": f"m{i}", "enabled": True} for i in range(MODELS_MAX + 20)}
+    path.write_text(json.dumps(d))
+    big = next(p for p in Providers(path).admin_view()["providers"] if p["id"] == "big")
+    assert len(big["models"]) == MODELS_MAX + 20

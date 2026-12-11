@@ -207,11 +207,33 @@ def build_phase(key: str, *, root: Path, jobs: list[dict]) -> dict | None:
     for n in nodes:
         for pat in n.artifacts + ((n.summary,) if n.summary else ()):
             for f in root.glob(pat.replace(phases.FINDING, "CC-*")):
-                if f.is_file() and not f.is_symlink():
+                # glob follows a linked folder on the way, which would list files from outside
+                if f.is_file() and not f.is_symlink() and f.parent.resolve().is_relative_to(root):
                     rel = f.relative_to(root).as_posix()
                     st = f.stat()
                     files[rel] = {"path": rel, "kind": artifact_kind(rel), "size": st.st_size, "mtime": st.st_mtime}
     return {"key": step or key, "phase": key, "action": ph.action, "card": ph.card, "scope": {"kind": ph.scope},
             "steps": [{"key": n.key, "needs": list(n.needs), "artifacts": list(n.artifacts),
                        "summary": n.summary} for n in nodes],
-            "runs": runs, "artifacts": sorted(files.values(), key=lambda a: a["path"])}
+            "runs": runs, "artifacts": sorted(files.values(), key=lambda a: (-a["mtime"], a["path"]))}
+
+
+RUN_RECORD_MAX = 200
+
+
+def run_record(jobs: list[dict], model_name) -> list[dict]:
+    """Who ran what, when and with which model, built from the web's own job records: nothing in it comes
+    from the model's text. Oldest first, cancelled and failed attempts kept (and marked), capped at the
+    last RUN_RECORD_MAX. `model_name(raw)` turns opencode's "provider/model" into what Settings calls it."""
+    actions = {ph.action for ph in phases.PHASES}
+    out = []
+    for j in sorted((j for j in jobs if j["action"] in actions), key=lambda j: j["id"])[-RUN_RECORD_MAX:]:
+        agent = ((j.get("live") or {}).get("agent")) or {}
+        raw = agent.get("model") if isinstance(agent.get("model"), str) else None
+        a, b = j.get("started_at"), j.get("finished_at")
+        out.append({"job": j["id"], "action": j["action"], "finding": j.get("finding"), "status": j["status"],
+                    "requested_by": j.get("requested_by"), "profile": j.get("profile"),
+                    "started_at": a, "finished_at": b,
+                    "duration": round(b - a) if a is not None and b is not None else None,
+                    "model": model_name(raw) if raw else (j.get("model") or None)})
+    return out

@@ -33,6 +33,8 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   sign-in and sessions the server can end; Settings reorganised by zones; each phase receives only the
   key of its provider; failed phases say why; first detection rules (YARA) for proven findings; on the
   sample project, choose Mock or your profile at each launch.
+- **v1.3.2** — Models edited with an explicit Save, a search for discovered ones; the web's own record
+  of who ran each phase and when; changing a provider's address asks for its saved key again.
 
 ## Still planned — Administration
 

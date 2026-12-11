@@ -27,7 +27,8 @@ fixed. The other screenshots use invented demo data.
   or Anthropic) with its own list of models, which it can discover by itself; a *profile* is your own
   mix of those models, phase by phase. API keys are write-only and need no restart.
 - **Findings, Report, Jobs** — read-only views. The report and each finding render CodeCome's
-  Markdown safely, print to PDF and download as Markdown. Exploit recordings play in a built-in
+  Markdown safely, print to PDF and download as Markdown; the report ends with the web's own record of
+  who ran each phase, when and with which model. Exploit recordings play in a built-in
   terminal player and print as frames.
 - **Detection rules (YARA)** — for a confirmed or exploited finding, a model writes rules to recognise
   what an attacker would send or plant. They are tested against the exploit and the project's code
@@ -171,7 +172,8 @@ installer printed.
 2. **Providers** (*Settings → Models*): a fresh install ships with the Mock plus two samples to edit into a
    real Ollama/OpenAI-compatible endpoint and a real Anthropic key. Keys are write-only and take
    effect without a restart.
-3. **Models**: type the exact id the endpoint understands, or *Discover models*; enable the ones to use.
+3. **Models**: *Edit* the provider, then type the exact id the endpoint understands or *Discover models*
+   (they arrive switched off); switch on the ones to use and *Save*.
 4. **Profiles**: a name and a Provider/model per phase — your strongest model for validation and
    exploit, a faster one for the first phases. *Make active* the one the next launches use.
    Every phase needs one: a profile is only saved with all six, and if a model disappears or a phase
@@ -239,7 +241,8 @@ From the console, for rescue (a lost phone, no administrator left), run it as th
   sample project they choose Mock or that profile at each launch). The server enforces it, not only the UI. Give accounts only to people you
   trust: uploaded code is read by agents that are not isolated from the machine (see *Known limits*).
 - **API keys** are write-only: they travel to the worker through a one-shot file and live in its own
-  0600 file of the worker user; the web only knows whether one is set. The agents run as that same
+  0600 file of the worker user; the web only knows whether one is set, and will not change the address
+  of a provider with a key unless it is typed again. The agents run as that same
   user, so they can read the keys too (see *Known limits*).
 - **Uploads:** type by content; extraction entry by entry by our own code (no `tar -x`/`unzip`):
   no absolute paths, `..`, links, devices or setuid; caps on entries, size and compression ratio;

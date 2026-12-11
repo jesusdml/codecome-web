@@ -220,3 +220,10 @@ def test_choosing_mock_never_becomes_a_real_run_if_the_audit_changed(world):
     r = bob.post("/api/jobs", json={"action": "phase-1", "own": False})
     assert r.status_code == 409 and code_of(r) == "sample_changed" and not main.jobs.list_jobs(None)
     assert bob.post("/api/jobs", json={"action": "phase-1"}).status_code == 201  # an ordinary launch
+
+
+def test_leftover_folder_names_are_only_for_administrators(world):
+    (main.CODECOME_ROOT / "src.client-x").mkdir()
+    admin, bob = client("ana"), client("bob")
+    assert admin.get("/api/audit").json()["warnings"][0]["params"] == {"count": 1, "names": ["src.client-x"]}
+    assert bob.get("/api/audit").json()["warnings"][0]["params"] == {"count": 1, "names": []}

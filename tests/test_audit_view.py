@@ -165,12 +165,32 @@ def test_endpoints_need_a_session(api):
 def test_endpoints_end_to_end(api):
     assert api.post("/api/login", json={"username": "ana", "password": PW}).status_code == 200
     d = api.get("/api/audit").json()
-    assert set(d) == TOP and d["worker"]["alive"] is False
+    assert set(d) == TOP | {"warnings"} and d["worker"]["alive"] is False
     assert d["phases"][1]["status"] == "done" and len(d["matrix"]) == 3
     assert api.get("/api/phases/2").json()["phase"] == "2"
     for bad in ("7", "1d", "phase-1"):
         r = api.get(f"/api/phases/{bad}")
         assert r.status_code == 404 and r.json()["detail"]["code"] == "phase_not_found"
+
+
+def test_artifacts_behind_a_linked_folder_are_not_listed(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "target-profile.md").write_text("x")
+    root = tmp_path / "ws"
+    (root / "itemdb").mkdir(parents=True)
+    (root / "itemdb/notes").symlink_to(outside)
+    assert build_phase("1", root=root, jobs=[])["artifacts"] == []
+
+
+def test_audit_warns_about_leftover_folders_but_does_not_block(api):
+    api.post("/api/login", json={"username": "ana", "password": PW})
+    before = api.get("/api/audit").json()
+    assert before["warnings"] == []
+    (main.CODECOME_ROOT / "src.old-project").mkdir()
+    after = api.get("/api/audit").json()
+    assert after["warnings"][0]["code"] == "workspace_extras" and after["warnings"][0]["params"]["count"] == 1
+    assert after["phases"] == before["phases"] and after["matrix"] == before["matrix"]
 
 
 # ---------- every code the server can emit has a text, in both languages ----------
@@ -245,3 +265,43 @@ def test_a_restored_run_keeps_the_model_it_used(tmp_path):
            "live": {"pid": 999, "agent": {"model": "ccw-lab/a", "tokens": {"input": 3}, "cost": 0.5, "last_tool": "x"}}}
     assert db.restore_jobs([row]) == ([7], [])
     assert db.get(7)["live"] == {"agent": {"model": "ccw-lab/a", "tokens": {"input": 3}, "cost": 0.5}}
+
+
+def test_build_phase_sorts_artifacts_by_mtime_desc(tmp_path):
+    import os
+    phase1a(tmp_path)
+    for n, t in (("target-profile.md", 3000.0), ("build-model.md", 1000.0), ("codeql-plan.yml", 2000.0)):
+        os.utime(tmp_path / "itemdb/notes" / n, (t, t))
+    arts = build_phase("1a", root=tmp_path, jobs=[])["artifacts"]
+    notes = [a["path"].rsplit("/", 1)[-1] for a in arts if "notes" in a["path"]]
+    assert notes == ["target-profile.md", "codeql-plan.yml", "build-model.md"]
+
+
+def _j(i, action, status, **kw):
+    return {**job(i, action, status), "requested_by": "ana", "profile": "p", "started_at": 100.0 * i,
+            "finished_at": 100.0 * i + 30, "model": None, "live": None, **kw}
+
+
+def test_run_record_lists_phase_jobs_with_real_times():
+    from app.audit_view import run_record
+    rows = run_record([_j(2, "phase-2", "done"), _j(1, "phase-1", "done")], lambda m: m)
+    assert [r["job"] for r in rows] == [1, 2] and rows[0]["duration"] == 30 and rows[0]["requested_by"] == "ana"
+
+
+def test_run_record_marks_cancelled_and_failed():
+    from app.audit_view import run_record
+    rows = run_record([_j(1, "phase-1", "cancelled"), _j(2, "phase-1", "failed"), _j(3, "phase-1", "done")], lambda m: m)
+    assert [r["status"] for r in rows] == ["cancelled", "failed", "done"]
+
+
+def test_run_record_uses_model_reported_by_opencode():
+    from app.audit_view import run_record
+    j = _j(1, "phase-4", "done", model="stored/x", live={"agent": {"model": "ccw-lab/real"}})
+    assert run_record([j], lambda m: "Lab/" + m.split("/")[1])[0]["model"] == "Lab/real"
+    assert run_record([_j(2, "phase-4", "done", model="stored/x")], lambda m: m)[0]["model"] == "stored/x"
+
+
+def test_run_record_ignores_maintenance_jobs():
+    from app.audit_view import run_record
+    rows = run_record([_j(1, "discover", "done"), _j(2, "phase-1", "done")], lambda m: m)
+    assert [r["job"] for r in rows] == [2]

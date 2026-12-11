@@ -41,9 +41,17 @@ export function modelIdLabel(raw) {
   return hit ? hit.label : id;
 }
 // "provider/model" as Settings names it, from what opencode reported ("ccw-lab/x" -> "Lab/x").
+// When the model's own name already starts with the provider ("NVIDIA/nvidia/nemotron"), the vendor shows once.
 export function comboName(raw) {
   const s = String(raw || ""), i = s.indexOf("/");
-  return i < 0 ? s : (PROVIDER_IDS[s.slice(0, i)] || s.slice(0, i)) + s.slice(i);
+  if (i < 0) return s;
+  const pid = s.slice(0, i), rest = s.slice(i + 1), shown = PROVIDER_IDS[pid] || pid;
+  const j = rest.indexOf("/");
+  if (j > 0) {
+    const head = rest.slice(0, j).toLowerCase();
+    if (head === pid.toLowerCase() || head === String(shown).toLowerCase()) return rest;
+  }
+  return shown + "/" + rest;
 }
 function profileDefault(phase) {
   const p = PROF && PROF.list.find(x => x.name === selected);
@@ -79,11 +87,12 @@ export function ModelPick({ phase, used, locked, when }) {
   if (sample && !usedTxt) return html`<span class="mpick locked"><${Icon} name="bot" /> ${t("sample.choose")}</span>`;
   const gone = !usedTxt && needsModel(phase);
   const local = !usedTxt && !gone && isLocal(cur);
-  const name = usedTxt || cur || t("model.default");
+  const name = usedTxt || (cur ? comboName(cur) : t("model.default"));
   const text = locked || !when ? name
     : when === "repeat" ? t("model.on_repeat", { model: name }) : t("model.on_launch", { model: name });
   const title = usedTxt ? t("model.used", { model: usedTxt })
     : gone ? t("model.gone") : local ? t("settings.local_warn") : t("model.label");
-  return html`<span class=${"mpick locked" + (gone ? " gone" : local ? " local" : "")} title=${title}>
-    <${Icon} name=${gone || local ? "warn" : "bot"} /> ${text}${gone && cur ? " " + t("model.unavailable") : ""}</span>`;
+  const full = usedTxt ? "" : (cur || "");  // the raw "provider/model": the pill itself may show it shortened
+  return html`<span class=${"mpick locked" + (gone ? " gone" : local ? " local" : "")} title=${full ? full + " — " + title : title}>
+    <${Icon} name=${gone || local ? "warn" : "bot"} /> <span class="mname">${text}${gone && cur ? " " + t("model.unavailable") : ""}</span></span>`;
 }

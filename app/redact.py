@@ -173,7 +173,7 @@ def scrub_tree(root: Path, dirs: tuple[str, ...], since: float, r: Redactor, *,
                     st = path.lstat()
                 except OSError:
                     continue
-                if not stat.S_ISREG(st.st_mode) or st.st_mtime < since:
+                if not stat.S_ISREG(st.st_mode) or st.st_ctime < since:
                     continue
                 seen += 1
                 done = None if seen > max_files else scrub_file(path, r)

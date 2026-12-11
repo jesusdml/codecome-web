@@ -189,7 +189,8 @@ def test_what_a_running_phase_uses_cannot_be_changed(bench):
     bench.fake.delay = 20.0
     try:
         job = bench.ok("POST", "/jobs", action="phase-1")["id"]
-        assert bench.ok("GET", "/settings/model-lock")["job"]["id"] == job
+        lock = bench.ok("GET", "/settings/model-lock")
+        assert lock["job"]["id"] == job and "Busy/m:1" in lock["combos"] and "busy" in lock["profiles"]
         spare = {k: "Spare/m:1" for k in "123456"}
         refused = [
             ("PUT", "/settings", {"active_profile": "spare"}),
@@ -211,7 +212,8 @@ def test_what_a_running_phase_uses_cannot_be_changed(bench):
         bench.fake.delay = 0.0
         bench._stop_job(job)
     bench.idle()
-    assert bench.ok("GET", "/settings/model-lock")["job"] is None
+    idle = bench.ok("GET", "/settings/model-lock")
+    assert idle["job"] is None and idle["combos"] == [] and idle["profiles"] == []
     bench.ok("PUT", "/settings", active_profile="spare")
 
 

@@ -61,6 +61,20 @@ def _real_dir(root: Path, *parts: str) -> Path | None:
     return path
 
 
+def workspace_extras(root: Path) -> list[str]:
+    """Folders left next to the audited code (old copies, archived runs). A phase can read them and
+    take them for the code under review. Never follows links; [] if the folder cannot be listed."""
+    try:
+        with os.scandir(root) as entries:
+            names = [e.name for e in entries
+                     if e.is_dir(follow_symlinks=False)
+                     and ((e.name.startswith("src") and e.name != "src")
+                          or e.name.startswith("archive-") or e.name.endswith((".bak", ".orig")))]
+    except OSError:
+        return []
+    return sorted(n.encode("utf-8", "replace").decode("utf-8")[:100] for n in names)
+
+
 def _is_file(path: Path) -> bool:
     try:
         return stat.S_ISREG(path.lstat().st_mode)
