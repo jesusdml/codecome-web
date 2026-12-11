@@ -24,8 +24,12 @@ PASS=0; FAIL=0
 install -d -m 0755 "$OUT"; REPORT="$OUT/report.txt"; : > "$REPORT"; chmod 0644 "$REPORT"
 log()  { printf '%s\n' "$*" | tee -a "$REPORT"; }
 check() {  # check "description" command...
-  local d=$1; shift
-  if "$@" >>"$REPORT" 2>&1; then PASS=$((PASS+1)); log "  PASS  $d"; else FAIL=$((FAIL+1)); log "  FAIL  $d"; fi
+  local d=$1 from; shift
+  from=$(wc -l < "$REPORT")
+  if "$@" >>"$REPORT" 2>&1; then PASS=$((PASS+1)); log "  PASS  $d"
+  else  # the end of what it said also goes to the console: the report is not always at hand
+    FAIL=$((FAIL+1)); tail -n +$((from + 1)) "$REPORT" | tail -n 40 | sed 's/^/     | /'; log "  FAIL  $d"
+  fi
 }
 in_c() { docker exec "$NAME" bash -lc "$*"; }
 
@@ -78,7 +82,38 @@ copy_source() {  # copy_source DEST: the tree as a user would unpack it (no git,
 fake_codecome() {  # fake_codecome DIR OWNER: the minimum the installer checks, like a real checkout
   in_c "mkdir -p $1/itemdb/findings/PENDING $1/src $1/runs $1/tools && touch $1/Makefile $1/src/.gitkeep \
     && printf 'project:\n  name: install-test\n' > $1/codecome.yml && printf '#!/bin/sh\nexit 0\n' > $1/tools/gate-check.py \
+    && mkdir -p $1/.venv/bin && printf '#!/bin/sh\nexit 0\n' > $1/.venv/bin/python && chmod +x $1/.venv/bin/python \
     && chown -R $2 $1"
+}
+fake_opencode() {  # the installer's closing check starts opencode and creates one session: this answers that, no model
+  docker exec -i "$NAME" bash -c 'cat > /usr/local/bin/opencode && chmod 0755 /usr/local/bin/opencode' <<'PY'
+#!/usr/bin/env python3
+# Stand-in for the install test: "opencode serve" answers health, session create and delete.
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if sys.argv[1:2] != ["serve"]:
+    print("0.0.0-install-test")
+    sys.exit(0)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self):
+        body = b'{"healthy": true, "id": "install-test"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_DELETE = reply
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer((sys.argv[sys.argv.index("--hostname") + 1], int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()
+PY
 }
 web_ok() {  # the web answers over HTTPS with the installed CA, and the admin can log in
   in_c 'IP=$(ip -4 route get 1.1.1.1 | sed -n "s/.* src \([0-9.]*\).*/\1/p"); \
@@ -101,6 +136,7 @@ check "…and changed nothing (no users, no units)" in_c '! id codecomeweb && ! 
 
 log "== A2. fresh install"
 fake_codecome /opt/CodeCome dev:dev
+fake_opencode
 check "install.sh --yes completes" in_c '/root/ccw/install.sh --yes --skip-docker --admin admin --admin-password-file /root/pw'
 check "both services active" in_c 'systemctl is-active codecome-web codecome-worker'
 check "HTTPS answers and the admin logs in" web_ok
@@ -138,6 +174,7 @@ check "fresh container" start_container || true
 copy_source /root/ccw
 in_c 'useradd -m dev; chmod 750 /home/dev; printf "a-long-test-password-123\n" > /root/pw; chmod 600 /root/pw'
 fake_codecome /home/dev/CodeCome dev:dev
+fake_opencode
 check "install under /home completes" in_c '/root/ccw/install.sh --yes --skip-docker --codecome /home/dev/CodeCome --prefix /home/dev/ccw --archives /home/dev/ccw-archives --admin admin --admin-password-file /root/pw'
 check "HTTPS answers and the admin logs in" web_ok
 check "traverse ACL on /home/dev, no chmod o+x" in_c 'getfacl -p /home/dev | grep -q "user:codecomeweb:--x" && [ "$(stat -c %a /home/dev)" = 750 ]'
