@@ -8,11 +8,13 @@ Only what belongs to this CodeCome checkout is touched: the worker may be an acc
 opencode for other things."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Callable
 
@@ -20,6 +22,7 @@ KEEP = (".gitkeep", ".keep")
 TOOL_OUTPUT_RE = re.compile(r"tool-output/([A-Za-z0-9_-]+)")  # outputs too long to keep inline
 SANDBOX_SERVICE = "codecome-sandbox"  # the service name in all of CodeCome's sandbox templates
 COMPOSE_PROJECT = "com.docker.compose.project"
+RECLAIMED = ("src", "itemdb", "runs", "sandbox", "tmp")
 
 
 def _remove(p: Path) -> int:
@@ -98,16 +101,17 @@ def opencode(root: Path, log: Callable[[str], None], base: Path | None = None) -
         _remove(base / "tool-output" / name)
 
 
-def _run_docker(args: list[str]) -> str | None:
-    """Output of `docker <args>`, or None if it could not be run or failed."""
+def _run_docker(args: list[str], data: bytes | None = None) -> str | None:
+    """Output of `docker <args>`, or None if it could not be run or failed. `data` is piped to it."""
     exe = shutil.which("docker")
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        r = subprocess.run([exe, *args], capture_output=True, timeout=120,
+                           **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}))
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
 
 
 def _rows(out: str | None) -> list[list[str]]:
@@ -174,38 +178,102 @@ def _has_root_files(dirs: list[Path]) -> bool:
     return False
 
 
+def _helper_tar() -> tuple[bytes, str, str] | None:
+    """A root filesystem with this host's own `find` and `chown` and the libraries they load, and
+    where the two are in it. None if this host cannot provide them."""
+    tools = [os.path.realpath(t) for t in (shutil.which("find"), shutil.which("chown")) if t]
+    if len(tools) != 2:
+        return None
+    wanted = set(tools)
+    ldd = shutil.which("ldd")
+    for tool in tools if ldd else ():
+        try:
+            out = subprocess.run([ldd, tool], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        # "name => /path (0x...)", or the loader alone: "/path (0x...)". A static binary lists none.
+        wanted.update(re.findall(r"(?:=>\s*|^\s*)(/\S+)\s+\(0x", out, re.MULTILINE))
+    buf = io.BytesIO()
+    try:
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for path in sorted(wanted):
+                blob = Path(path).read_bytes()  # a link is copied as the file it points to
+                info = tarfile.TarInfo(path.lstrip("/"))
+                info.size, info.mode = len(blob), 0o755  # root's, no setuid
+                tar.addfile(info, io.BytesIO(blob))
+    except OSError:
+        return None
+    return buf.getvalue(), tools[0], tools[1]
+
+
+def _hand_back(root: Path, dirs: list[Path], image: str, find: str, chown: str) -> bool:
+    """Run `find … -exec chown` over the checkout in a container of `image` that can do nothing else."""
+    # The checkout itself is the only mount: a folder swapped for a link could otherwise make Docker
+    # mount the link's target. Inside, `find -P` does not follow a link given as a starting point.
+    # And the starting points are the folders: -xdev from a parent would not enter another mount.
+    starts = [f"/reclaim/{d.name}" for d in dirs]
+    done = _run_docker(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL",
+                        "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH",
+                        "--security-opt", "no-new-privileges", "--read-only", "--pids-limit", "64",
+                        "--mount", f"type=bind,source={root},target=/reclaim", "--entrypoint", find, image,
+                        "-P", *starts, "-xdev", "-user", "0", "-exec", chown, "-h",
+                        f"{os.geteuid()}:{os.getegid()}", "{}", "+"])
+    return done is not None and not _has_root_files(dirs)
+
+
 def reclaim(root: Path, log: Callable[[str], None]) -> None:
     """The sandbox runs as root inside Docker and leaves root's files in the checkout (__pycache__,
     build output) that the worker cannot delete. Give them back to the worker with a throw-away
-    container of the sandbox's own image: no network, only the checkout, only the right to change
-    owners. Call `stop` first. Never raises: what stays unwritable is reported by the check that
-    follows."""
+    container: no network, only the checkout, only the right to change owners. Its image is made on
+    the spot from this host's `find` and `chown`, so it does not depend on what the agent called its
+    services (nor runs, as root, something built from the audited code); only if that cannot be
+    done, the sandbox's own images. Call `stop` first. Never raises: what stays unwritable is
+    reported by the check that follows."""
     if os.geteuid() == 0:
         return
     root = Path(os.path.realpath(root))
-    dirs = [d for d in (root / n for n in ("src", "itemdb", "runs", "sandbox", "tmp"))
-            if d.is_dir() and not d.is_symlink()]
+    dirs = [d for d in (root / n for n in RECLAIMED) if d.is_dir() and not d.is_symlink()]
     if not _has_root_files(dirs):
         return
+    done = "files the sandbox had left as root are the worker's again"
+    helper = _helper_tar()
+    if helper:
+        tar, find, chown = helper
+        image = (_run_docker(["import", "--change", "LABEL org.codecome-web.helper=reclaim", "-"], tar) or "").strip()
+        if image.startswith("sha256:"):  # run by its ID: a name could be taken by anyone
+            ok = _hand_back(root, dirs, image, find, chown)
+            if _run_docker(["image", "rm", image]) is None:
+                log(f"warning: the helper image {image[:19]} could not be removed")
+            if ok:
+                log(done)
+                return
     found = _containers(root)
     images = []
     for cid in (found[0] if found else {}):  # the images this sandbox ran come first
         images += sorted(_words("inspect", "--format", "{{.Image}}", cid))
     images += sorted(_sandbox_images() - set(images))
-    # The checkout itself is the only mount: a folder swapped for a link could otherwise make Docker
-    # mount the link's target. Inside, `find -P` does not follow a link given as a starting point.
-    # And the starting points are the folders: -xdev from a parent would not enter another mount.
-    starts = [f"/reclaim/{d.name}" for d in dirs]
     for image in images:
-        if _run_docker(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL",
-                        "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH",
-                        "--security-opt", "no-new-privileges",
-                        "--mount", f"type=bind,source={root},target=/reclaim", "--entrypoint", "find", image,
-                        "-P", *starts, "-xdev", "-user", "0", "-exec", "chown", "-h",
-                        f"{os.geteuid()}:{os.getegid()}", "{}", "+"]) is not None and not _has_root_files(dirs):
-            log("files the sandbox had left as root are the worker's again")
+        if _hand_back(root, dirs, image, "find", "chown"):
+            log(done)
             return
     log("warning: there are files owned by root (left by the sandbox) and Docker could not hand them back")
+
+
+def mount_points(root: Path, log: Callable[[str], None]) -> None:
+    """Docker creates, as root, the folders where the sandbox mounts its volumes (data/, config/…).
+    Remove the empty ones at the top of the checkout: rmdir cannot lose content."""
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return
+    for e in entries:
+        if e.name == ".git" or e.name in RECLAIMED or not e.is_dir(follow_symlinks=False):
+            continue
+        try:
+            if e.stat(follow_symlinks=False).st_uid == 0 and not os.listdir(e.path):
+                os.rmdir(e.path)
+        except OSError:
+            log(f"warning: the empty folder {e.name}/ left by the sandbox could not be removed")
 
 
 def docker(root: Path, log: Callable[[str], None]) -> None:
@@ -250,8 +318,11 @@ def docker(root: Path, log: Callable[[str], None]) -> None:
             default_gone = True
         elif project and project not in ours:
             left |= _words("volume", "ls", "-q", "--filter", f"label={COMPOSE_PROJECT}={project}")
+    by_default = _words("volume", "ls", "-q", "--filter", f"label={COMPOSE_PROJECT}={SANDBOX_SERVICE}")
     if default_gone:
-        volumes |= _words("volume", "ls", "-q", "--filter", f"label={COMPOSE_PROJECT}={SANDBOX_SERVICE}")
+        volumes |= by_default
+    elif SANDBOX_SERVICE not in foreign:  # the agent renamed the service: say what is there
+        left |= by_default
     networks: set[str] = set()
     for project in sorted(ours | ({SANDBOX_SERVICE} if default_gone else set())):
         networks |= _words("network", "ls", "-q", "--filter", f"label={COMPOSE_PROJECT}={project}")
@@ -270,7 +341,7 @@ def docker(root: Path, log: Callable[[str], None]) -> None:
     if any(removed.values()):
         log("sandbox in Docker removed: " + ", ".join(f"{n} {kind}" for kind, n in removed.items()))
     if left - volumes:
-        log("left in Docker, no container says they are the sandbox's: volumes "
+        log("left in Docker, no container says they are the sandbox's (they may hold copies of the code): volumes "
             + ", ".join(sorted(left - volumes)[:10]))
     for name in sorted(set(containers.values()) & foreign):
         log(f"warning: Docker project {name!r} also runs from elsewhere: only the sandbox's containers were removed")
@@ -285,3 +356,4 @@ def audit_copies(root: Path, data: Path | None, job_ids, log: Callable[[str], No
     opencode(root, log)
     if data is not None:
         job_outputs(data, job_ids, log)
+    mount_points(root, log)

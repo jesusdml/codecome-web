@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR AGPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """What archive and reset remove from Docker: only the sandbox of this checkout."""
+import io
 import os
+import tarfile
 
 import pytest
 
@@ -20,7 +22,7 @@ class FakeDocker:
                    + f"twin\t{root}-other/sandbox\ttwin\n"
                    + "plain\t\t\n")
 
-    def __call__(self, args):
+    def __call__(self, args, data=None):
         self.calls.append(args)
         if args[0] == "ps":
             return self.ps
@@ -35,6 +37,8 @@ class FakeDocker:
         if args[:2] == ["volume", "inspect"]:
             return (self.project if args[-1] == f"{self.project}_db" else "somebody-else") + "\n"
         if args[:2] == ["volume", "ls"]:
+            if args[-1].endswith("=codecome-sandbox") and "codecome-sandbox" not in self.images.values():
+                return ""  # nothing under CodeCome's default name here
             return args[-1].rsplit("=", 1)[1] + "_db\n"
         if args[:2] == ["network", "ls"]:
             return args[-1].rsplit("=", 1)[1] + "_default\n"
@@ -96,7 +100,7 @@ def test_what_cannot_be_removed_is_said(run):
 def test_a_silent_docker_is_a_warning_not_an_error(tmp_path, monkeypatch):
     out = []
     monkeypatch.setattr(purge.shutil, "which", lambda name: "/usr/bin/docker")
-    monkeypatch.setattr(purge, "_run_docker", lambda args: None)
+    monkeypatch.setattr(purge, "_run_docker", lambda args, data=None: None)
     purge.docker(tmp_path, out.append)
     assert len(out) == 1 and out[0].startswith("warning: Docker did not answer")
 
@@ -109,7 +113,7 @@ def reclaim(tmp_path, monkeypatch, *, root_files, answers, handed_back=True):
         (root / d).mkdir(parents=True)
     calls, out = [], []
 
-    def fake(args):
+    def fake(args, data=None):
         calls.append(args)
         return answers.get(args[0])
 
@@ -155,3 +159,47 @@ def test_files_of_our_own_are_not_taken_for_roots(tmp_path):
     (tmp_path / "a/b/f").write_text("x")
     os.symlink("/etc/passwd", tmp_path / "a/link")  # root's target, our link
     assert purge._has_root_files([tmp_path / "a"]) is (os.geteuid() == 0)
+
+
+def test_a_helper_made_from_the_hosts_tools_needs_nothing_from_the_sandbox(tmp_path, monkeypatch):
+    # the incident: no containers left and no service called codecome-sandbox
+    monkeypatch.setattr(purge, "_helper_tar", lambda: (b"tar", "/usr/bin/find", "/usr/bin/chown"))
+    _, calls, out = reclaim(tmp_path, monkeypatch, root_files=True, answers={"import": "sha256:hhh\n", "run": ""})
+    assert [c[0] for c in calls] == ["import", "run", "image"]
+    run = calls[1]
+    assert run[run.index("--entrypoint") + 1:][:2] == ["/usr/bin/find", "sha256:hhh"] and "--read-only" in run
+    assert calls[2] == ["image", "rm", "sha256:hhh"] and "again" in out[-1]
+
+
+def test_the_helper_holds_only_the_two_tools_and_their_libraries():
+    blob, find, chown = purge._helper_tar()
+    with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+        members = tar.getmembers()
+    names = {"/" + m.name for m in members}
+    assert {find, chown} <= names
+    assert all(m.isfile() and m.uid == 0 and m.mode == 0o755 for m in members)
+    assert all(n in (find, chown) or ".so" in n for n in names)
+
+
+def test_only_empty_folders_of_roots_at_the_top_go(tmp_path, monkeypatch):
+    for d in ("data", "config", "docs", "src", ".git", "kept/inside"):
+        (tmp_path / d).mkdir(parents=True)
+    os.symlink(tmp_path / "docs", tmp_path / "link")
+    real = os.DirEntry.stat
+
+    class Entry:  # root cannot be faked on disk: say who owns what
+        def __init__(self, e):
+            self.e, self.name, self.path = e, e.name, e.path
+
+        def is_dir(self, **kw):
+            return self.e.is_dir(**kw)
+
+        def stat(self, **kw):
+            st = real(self.e, **kw)
+            return os.stat_result((st.st_mode, 0, 0, 0, 0 if self.name != "docs" else 999, 0, 0, 0, 0, 0))
+
+    scan = os.scandir
+    monkeypatch.setattr(purge.os, "scandir", lambda p: [Entry(e) for e in scan(p)])
+    purge.mount_points(tmp_path, [].append)
+    monkeypatch.undo()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".git", "docs", "kept", "link", "src"]
