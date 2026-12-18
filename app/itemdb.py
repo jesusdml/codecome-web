@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from . import owasp
+
 STATUSES = ("PENDING", "CONFIRMED", "EXPLOITED", "REJECTED", "DUPLICATE")
 ID_RE = re.compile(r"^CC-\d{1,6}$")
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
@@ -79,6 +81,7 @@ class Finding:
             "severity": _json_safe(self.meta.get("severity", "")),
             "confidence": _json_safe(self.meta.get("confidence", "")),
             "category": _json_safe(self.meta.get("category", "")),
+            "owasp": owasp.categorize(self.meta.get("cwe")),
             "files": files,
             "updated_at": str(self.meta.get("updated_at", "")),
         }

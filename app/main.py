@@ -25,13 +25,13 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import BAD_CODE, LOCKED, MFA_REQUIRED, OK, SESSION_TTL, Auth
-from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validate_id
+from .itemdb import STATUSES, FindingNotFound, InvalidFindingId, ItemDB, validate_id, ID_RE
 from .ledger import GROUPS, Ledger
 from .audit_view import build_audit, build_phase, models_used, project_name, run_record
-from . import detections
+from . import detections, owasp, sarif
 from .docs import DocError, Docs, md_tree, read_safe
 from . import __version__, accounts, accounts_api, apikeys, archive_store, assigned, oneshot, updates, uploads
 from .archive import has_content
@@ -234,6 +234,37 @@ def _run_record_md() -> bytes:
     return ("\n".join(out) + "\n").encode("utf-8")
 
 
+def _owasp() -> dict:
+    """The findings under each OWASP category: the same ones the SARIF file carries."""
+    groups = {code: [] for code, _ in owasp.CATEGORIES}
+    unmapped, seen = [], set()
+    for f in sorted(db.list_findings(), key=lambda f: f.id):
+        if f.status not in sarif.DEFAULT_STATUSES or f.id in seen or not ID_RE.fullmatch(f.id):
+            continue
+        seen.add(f.id)
+        entry = {"id": f.id, "title": sarif.clean(f.meta.get("title"), 300),
+                 "severity": sarif.clean(f.meta.get("severity"), 20), "status": f.status}
+        for code in (codes := owasp.categorize(f.meta.get("cwe"))):
+            groups[code].append(entry)
+        if not codes:
+            unmapped.append(entry)
+    return {"edition": owasp.EDITION, "unmapped": unmapped,
+            "categories": [{"code": c, "name": n, "findings": groups[c]} for c, n in owasp.CATEGORIES]}
+
+
+def _owasp_md() -> bytes:
+    data = _owasp()
+    cell = lambda v: re.sub(r"[|\r\n]+", " ", v)  # noqa: E731
+    ids = lambda found: cell(", ".join(x["id"] for x in found)) or "-"  # noqa: E731
+    out = ["", "", f"## OWASP Top 10:{data['edition']} by CWE (added by CodeCome Web, not by the model)", "",
+           "| Category | Findings |", "|---|---|"]
+    out += [f"| {c['code']} {c['name']} | {ids(c['findings'])} |" for c in data["categories"]]
+    out += [f"| Without a listed CWE | {ids(data['unmapped'])} |"] if data["unmapped"] else []
+    out += ["", "Grouped from each finding's CWE using the lists OWASP publishes (CC BY 3.0). A category without "
+                "findings was not evaluated: this is not a statement of coverage or compliance.", ""]
+    return "\n".join(out).encode("utf-8")
+
+
 def _assumed_md(finding: str | None = None) -> bytes:
     """What was accepted without proof, added to a downloaded document: the decision lives in the web,
     CodeCome's own markdown knows nothing of it."""
@@ -246,6 +277,30 @@ def _assumed_md(finding: str | None = None) -> bytes:
         out += [f"- {f}, phase {ph}, accepted by {m['by']} on {day}. Reason:", ""]
         out += ["  > " + line for line in (m.get("reason") or "").splitlines()] + [""]
     return "\n".join(out).encode("utf-8")
+
+
+def _audit_id(slug: str) -> str:
+    """What tells one audit's CC-0001 from another's: the project and when its first phase 1 was asked
+    for (any other job of this audit when no phase 1 was run from the web)."""
+    rows = jobs.list_jobs(None, action="phase-1") or [j for j in jobs.list_jobs(None) if j["action"] in ACTIONS]
+    starts = [j["created_at"] for j in rows]
+    return f"{slug}/{int(min(starts)) if starts else 0}"
+
+
+@protected.get("/findings.sarif")
+def get_sarif(status: str | None = Query(default=None, max_length=100)):
+    wanted = sarif.DEFAULT_STATUSES
+    if status is not None:
+        wanted = tuple(status.split(","))
+        if not all(s in STATUSES for s in wanted):
+            raise api_error(400, "invalid_status")
+    project = project_name(CODECOME_ROOT) or "codecome"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", project).strip("-") or "codecome"
+    log = sarif.build(db.list_findings(), CODECOME_ROOT, version=__version__, category=slug,
+                      audit_id=_audit_id(slug), marks=jobs.marks(), statuses=wanted)
+    return Response(json.dumps(log, indent=2, allow_nan=False), media_type="application/sarif+json", headers={
+        "Content-Disposition": f'attachment; filename="{slug}-codecome.sarif"',
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
 
 @protected.get("/findings/{finding_id}/finding.md")
@@ -305,6 +360,7 @@ def get_report():
         r["assumed_list"] = [{"finding": f, "phase": ph, **m} for (f, ph), m in sorted(jobs.marks().items())]
         r["project"] = project_name(CODECOME_ROOT)
         r["run_record"] = _run_record()
+        r["owasp"] = _owasp()
         return r
     except DocError as e:
         raise api_error(404 if e.code == "doc_not_found" else 422, e.code)
@@ -318,7 +374,7 @@ def get_report_md():
         raise api_error(404 if e.code == "doc_not_found" else 422, e.code)
     # Download only (attachment), never rendered by the browser: it is agent-written text.
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", project_name(CODECOME_ROOT) or "codecome").strip("-") or "codecome"
-    return Response(data + _assumed_md() + _run_record_md(), media_type="text/markdown; charset=utf-8", headers={
+    return Response(data + _assumed_md() + _owasp_md() + _run_record_md(), media_type="text/markdown; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{name}-report.md"',
         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
 
@@ -413,6 +469,7 @@ def get_settings(user: str = Depends(require_user)):
         view = {"default_profile": seen["default"], "profiles": seen["profiles"]}
     return {**view, "my_profile": mine, "can_upload": mine is None or not mine["problem"], "version": __version__, "providers": providers_view, "enabled_models": providers.enabled_models(),
             "langs": list(LANGS), "default_lang": profiles.default_lang() or "en",
+            "file_prices": ledger.file_prices() if _can_edit(user) else {},
             "can_edit": _can_edit(user), "updated_by": raw.get("updated_by"), "updated_at": raw.get("updated_at"),
             "src_empty": not src_has_code(CODECOME_ROOT), "upload_max_mb": UPLOAD_MAX // (1024 * 1024),
             "project": project_name(CODECOME_ROOT), "archive_confirm": _archive_confirm(),
@@ -1124,6 +1181,15 @@ def delete_provider(provider_id: str, user: str = Depends(require_user)):
     return get_settings(user)
 
 
+class ModelPrice(BaseModel):
+    """USD per million tokens."""
+    model_config = ConfigDict(extra="forbid")
+    input: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    output: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    cache_read: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    cache_write: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+
+
 class ProviderModelBody(BaseModel):
     # the model name travels in the body, not the path: real model ids routinely contain "/" or
     # ":" (e.g. "llama3.1:8b", "anthropic/claude-..."), which a path segment can't carry safely.
@@ -1134,6 +1200,7 @@ class ProviderModelBody(BaseModel):
     context: int | None = Field(default=None, ge=1024, le=2_000_000)
     # Local providers: tokens the model may write in one step (a long file is cut off at this size).
     output: int | None = Field(default=None, ge=256, le=200_000)
+    price: ModelPrice | None = None  # omitted = keep, null = remove
 
 
 @protected.put("/settings/providers/{provider_id}/models", dependencies=[Depends(same_origin)], status_code=201)
@@ -1145,9 +1212,11 @@ def put_provider_model(provider_id: str, body: ProviderModelBody, user: str = De
     _refuse_locked(model=f"{provider_id}/{body.name}")
     try:
         providers.set_model(provider_id, body.name, label=body.label, enabled=body.enabled,
-                            context=body.context, output=body.output)
+                            context=body.context, output=body.output,
+                            **({"price": body.price and body.price.model_dump(exclude_none=True)}
+                               if "price" in body.model_fields_set else {}))
     except ProviderError as e:
-        raise api_error(400, e.code, **e.params)
+        raise api_error(409 if e.code == "price_conflict" else 400, e.code, **e.params)
     return get_settings(user)
 
 
@@ -1344,7 +1413,8 @@ def get_usage(project: str | None = Query(None, max_length=200), since: float | 
         raise api_error(400, "invalid_group")
     ids = [j["id"] for j in jobs.list_jobs(None) if j["action"] in COSTED_ACTIONS] if scope == "current" else None
     return ledger.usage(project=project, since=since, until=until, group=group, real=real,
-                        price_as=price_as, include_synthetic=synthetic, job_ids=ids, local_ids=providers.local_ids())
+                        price_as=price_as, include_synthetic=synthetic, job_ids=ids, local_ids=providers.local_ids(),
+                        prices=providers.prices())
 
 
 @protected.get("/jobs/{job_id}")
@@ -1361,7 +1431,7 @@ def get_job(job_id: int):
         # queried on the hot /api/audit poll, only here, on demand.
         if job.get("started_at") and job.get("finished_at"):  # same definition as the Journey's last run
             job["elapsed"] = round(job["finished_at"] - job["started_at"], 1)
-        u = ledger.usage(job_ids=[job_id], local_ids=providers.local_ids())["total"]
+        u = ledger.usage(job_ids=[job_id], local_ids=providers.local_ids(), prices=providers.prices())["total"]
         job["unpriced_steps"] = u["unpriced_steps"]
         job["cost"] = round(u["cost"], 4)
         job["cost_uncached"] = round(u["cost_uncached"], 4)

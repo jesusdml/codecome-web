@@ -39,14 +39,15 @@ export function Findings() {
   const pick = s => { current = s; setStatus(s); };
   return html`
     <${PageHero} eyebrow=${t("findings.eyebrow")} title=${t("findings.hero", { n: total })} lede=${t("findings.lede")}
+      actions=${total > 0 && html`<a class="btn ondark" href="/api/findings.sarif" download title=${t("findings.sarif_hint")}><${Icon} name="download" /> ${t("findings.sarif")}</a>`}
       term=${{ title: "~/codecome — itemdb", cmd: "ls itemdb/findings/",
         lines: STATUSES.map(st => [st + "/", FS_TC[st], String(data.counts[st] || 0), FS_TC[st]]) }} />
     <div class="tabs pills"><button class=${status === "ALL" ? "on" : ""} onClick=${() => pick("ALL")}>${t("findings.tab", { name: t("findings.all"), n: total })}</button>${STATUSES.map(s => html`<button class=${s === status ? "on" : ""} onClick=${() => pick(s)}>
       ${t("findings.tab", { name: t("fstatus." + s), n: data.counts[s] })}</button>`)}</div>
     ${rows.length ? html`<div class="tablecard"><table>
-      <tr><th>${t("findings.col.id")}</th><th>${t("findings.col.title")}</th><th>${t("matrix.status")}</th><th>${t("findings.col.severity")}</th><th>${t("findings.col.confidence")}</th></tr>
+      <tr><th>${t("findings.col.id")}</th><th>${t("findings.col.title")}</th><th>${t("matrix.status")}</th><th>${t("findings.col.severity")}</th><th>${t("findings.col.confidence")}</th><th>${t("findings.col.owasp")}</th></tr>
       ${rows.map(f => html`<tr class="row" onClick=${() => navigate("/finding/" + f.id)}>
-        <td class="mono">${f.id}</td><td>${f.title}</td><td>${fchip(f.status)}</td><td>${schip(f.severity)}</td><td class="small mut">${f.confidence}</td></tr>`)}
+        <td class="mono">${f.id}</td><td>${f.title}</td><td>${fchip(f.status)}</td><td>${schip(f.severity)}</td><td class="small mut">${f.confidence}</td><td class="small mono">${(f.owasp || []).join(" ") || "—"}</td></tr>`)}
     </table></div>` : html`<p class="mut">${status === "ALL" ? t("matrix.empty") : t("findings.empty", { status: t("fstatus." + status) })}</p>`}`;
 }
 

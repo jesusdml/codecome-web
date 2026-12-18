@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
 import yara
@@ -27,6 +28,7 @@ MAX_FILE = 5 * 1024 * 1024
 MAX_CLEAN_FILES = 5000
 MAX_CLEAN_BYTES = 300 * 1024 * 1024
 TIMEOUT_S = 10
+BUDGET_S = 120  # all the files of one check: the worker takes one job at a time
 SHOWN = 5  # false hits listed per rule
 
 # Comments, strings and regexes are skipped whole, so only real keywords are seen. (In YARA "/" always
@@ -58,9 +60,12 @@ def compile_rules(source: str):
     return rules, names
 
 
-def _matches(rules, data: bytes) -> set[str]:
+def _matches(rules, data: bytes, deadline: float) -> set[str]:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise RuleError("yara_too_slow")
     try:
-        return {m.rule for m in rules.match(data=data, timeout=TIMEOUT_S)}
+        return {m.rule for m in rules.match(data=data, timeout=max(1, min(TIMEOUT_S, int(left))))}
     except yara.TimeoutError:
         raise RuleError("yara_too_slow")
     except yara.Error as e:
@@ -116,8 +121,9 @@ def verify(source: str, evidence: Path, samples: list[str], clean_root: Path) ->
     hits = {n: [] for n in names}
     false_hits = {n: [] for n in names}
     found = _samples(evidence, samples)
+    deadline = time.monotonic() + BUDGET_S
     for sample, data in found:
-        for rule in _matches(rules, data) & hits.keys():
+        for rule in _matches(rules, data, deadline) & hits.keys():
             hits[rule].append(sample)
     scanned = skipped = 0
     if clean_root.is_dir() and not clean_root.is_symlink():
@@ -126,7 +132,7 @@ def verify(source: str, evidence: Path, samples: list[str], clean_root: Path) ->
                 skipped += 1
                 continue
             scanned += 1
-            for rule in _matches(rules, data) & false_hits.keys():
+            for rule in _matches(rules, data, deadline) & false_hits.keys():
                 false_hits[rule].append(rel)
 
     out = []

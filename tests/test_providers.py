@@ -304,3 +304,19 @@ def test_file_over_cap_still_loads(tmp_path):
     path.write_text(json.dumps(d))
     big = next(p for p in Providers(path).admin_view()["providers"] if p["id"] == "big")
     assert len(big["models"]) == MODELS_MAX + 20
+
+
+def test_a_price_is_set_kept_and_removed(tmp_path):
+    p = Providers(tmp_path / "providers.json")
+    p.write_provider("nim", kind="local", label="NIM", base_url="https://example.org/v1")
+    p.set_model("nim", "big", price={"input": 1, "output": 2})
+    ocid = p.admin_view()["providers"][-1]["opencode_provider_id"]
+    assert p.prices() == {(ocid, "big"): {"input": 1.0, "output": 2.0, "cache_read": 1.0, "cache_write": 1.0}}
+    p.set_model("nim", "big", label="Renamed")  # omitted = keep, through validation too
+    assert p.prices()[ocid, "big"]["output"] == 2.0
+    p.set_model("nim", "big", price=None)
+    assert p.prices() == {}
+    for bad in ({"input": 1}, {"input": -1, "output": 1}, {"input": float("nan"), "output": 1},
+                {"input": 1, "output": 1, "other": 1}):
+        with pytest.raises(ProviderError):
+            p.set_model("nim", "big", price=bad)

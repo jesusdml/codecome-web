@@ -245,3 +245,17 @@ def test_only_the_mock_model_is_simulated_and_only_local_addresses_are_free(tmp_
     ids = pr.local_ids()
     oc = {p["id"]: p["opencode_provider_id"] for p in pr.admin_view()["providers"]}
     assert oc["Lab"] in ids and oc["Away"] not in ids
+
+
+def test_a_settings_price_wins_and_makes_a_local_model_paid(tmp_path):
+    led = Ledger(tmp_path / "l.db")
+    with led._conn() as c:
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(usage_step)")]
+        row = dict.fromkeys(cols, 0) | {"provider": "local-x", "model": "m", "input": 1_000_000, "output": 1_000_000,
+                                         "ts": 1.0, "job_id": 1, "kind": "step", "phase": "1", "synthetic": 0}
+        row.pop("id", None)
+        c.execute(f"INSERT INTO usage_step ({','.join(row)}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+    own = {("local-x", "m"): {"input": 3.0, "output": 15.0, "cache_read": 3.0, "cache_write": 3.0}}
+    assert led.usage()["total"]["cost"] == 0
+    priced = led.usage(prices=own, real=True)["total"]
+    assert priced["cost"] == 18.0 and priced["local_steps"] == 0 and priced["unpriced_steps"] == 0

@@ -136,3 +136,36 @@ def test_oversized_response_is_refused():
         assert e.value.code == "discover_response_too_large"
     finally:
         stop(srv)
+
+
+def test_a_redirect_is_not_followed_and_takes_no_key_with_it():
+    """urllib would send the Authorization header on to wherever the answer points."""
+    seen = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
+        def log_message(self, *a):
+            pass
+
+    class Redirect(Elsewhere):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_port}/v1/models")
+            self.end_headers()
+
+    other, first = HTTPServer(("127.0.0.1", 0), Elsewhere), HTTPServer(("127.0.0.1", 0), Redirect)
+    for server in (other, first):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(DiscoveryError) as e:
+            list_local_models(f"http://127.0.0.1:{first.server_port}/v1", "sk-test")
+    finally:
+        for server in (other, first):
+            server.shutdown()
+            server.server_close()
+    assert e.value.code == "discover_http_error" and "302" in e.value.detail and seen == []

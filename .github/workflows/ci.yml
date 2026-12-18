@@ -36,7 +36,8 @@ jobs:
         run: .venv/bin/python -m pytest -q
 
   install-test:
-    if: github.event_name == 'workflow_dispatch' && inputs.install_test
+    # On every version tag, and by hand from the Actions page.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.install_test)
     needs: tests
     runs-on: ubuntu-24.04
     steps:

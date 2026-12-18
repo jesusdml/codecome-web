@@ -35,82 +35,69 @@ What is planned, roughly in order. Versions are targets, not promises; the Journ
   sample project, choose Mock or your profile at each launch.
 - **v1.3.2** — Models edited with an explicit Save, a search for discovered ones; the web's own record
   of who ran each phase and when; changing a provider's address asks for its saved key again.
+- **v1.4** — Findings download as **SARIF** and are grouped by **OWASP Top 10**; model prices set from
+  Settings; three security fixes; the installer points out CodeQL's own licence.
 
-## Still planned — Administration
-
-- **Admin view** for what still needs a shell:
-  - upload the definitive TLS certificate (cert + chain + key): checked (key matches, covers the
-    host, not expired) before swapping it in, never locking the admin out;
-  - model prices;
-  - trigger a local Ollama model's own setup step (e.g. a tag with a larger context window).
-- **CI actions** of the project to current versions.
-- **Totals across all audits** for administrators: cost, tokens, cache savings and machine time of
-  the current, archived and discarded audits, per project and per month.
-
-## v1.4 — From proof to vaccine
+## v1.5 — From proof to vaccine
 
 A proven vulnerability comes with a **temporary shield** while it is being fixed.
 
-- **Validated detection signatures** generated from each exploit: **Suricata/Snort** (network),
-  **ModSecurity/Coraza** (WAF), **Sigma** (logs) and **YARA** (when the exploit drops or uploads a
-  file). Tied to the exact endpoint and parameter, not to a whole class of attacks.
+- **Validated detection signatures** generated from each exploit: **ModSecurity/Coraza** (WAF) first,
+  then **Suricata** (network), and **Sigma** (logs) if the evidence allows it; the **YARA** rules of
+  v1.3 are finished with them. Tied to the exact endpoint and parameter, not to a whole class of attacks.
 - **Proven in the sandbox like the exploit:** the rule must fire on the exploit, must stay silent on
   normal traffic, and is tried against variants (encodings, case, spacing) to report how easy it is
   to evade.
 - **In the report**, a "Temporary mitigations" section (always with "this does not replace the fix");
   **in the matrix**, a "contained" mark next to "exploited"; **download** the rules ready to deploy.
-- **Code from a git repository** as an alternative to uploading an archive: URL plus branch, tag or
-  commit, and the new audit's name; the worker clones it into an empty `src/` (shallow; no
-  submodules, hooks or LFS fetched implicitly; size caps like uploads). Private repositories with a
-  read-only deploy key or token, stored write-only. The audited commit is recorded and shown in the
-  report.
+- First hardening steps of the sandbox, which running these checks asks for.
 
-## v1.5 — Automatic containment
+## v1.6 — Audit a repository by pasting its link
+
+- **Code from a git repository** as an alternative to uploading an archive: URL plus branch, tag or
+  commit; shallow, without submodules, hooks or LFS fetched implicitly, with size caps like uploads.
+  Private repositories with a read-only key or token, stored write-only. The audited commit is shown in
+  the report and in the SARIF file.
+- Tighter permissions for what the installer creates.
+- Upload your own TLS certificate from the web, checked before it replaces the current one.
+- Totals across all audits for administrators: cost, tokens and machine time.
+
+## v1.7 — Containment
 
 - **Send a validated signature to a SOAR**, starting with **Torq**: a generic outgoing webhook with
-  Torq as the first template (the same mechanism can serve Tines, XSOAR or Splunk SOAR), so a
-  workflow can deploy the rule to the WAF/IPS, open a ticket and notify.
-- **Always with a human in the loop:** an admin-only "Send to Torq" per finding after reviewing the
-  rule and its validation (or approval inside the Torq workflow); a bad rule in an IPS can block
-  legitimate traffic.
-- **Minimum data out:** finding id, severity, CWE, service, endpoint and parameter, the rules and
-  their validation, a link to the report; never the full exploit. Sent by the worker; the endpoint
-  and token are stored write-only.
-- **Traceability:** every send is recorded (who, when, rule version, the SOAR's answer) and shows in
-  the report as "temporary mitigation deployed".
+  Torq as the first template, so a workflow can deploy the rule, open a ticket and notify.
+- **Always with a human in the loop:** an administrator sends each one after reviewing the rule and its
+  validation; a bad rule can block legitimate traffic.
+- **Minimum data out:** never the full exploit. Every send is recorded and shown in the report.
+- Chat notifications (Slack, Teams, Telegram) when a phase ends.
 
-## v1.6 — Plans and automation
+## v1.8 — Plans and automation
 
-- **One engine for "launch 1 → 3" and "automate 4 · 5":** an ordered list of steps the worker takes
-  one by one, each checked (gates, launch reasons) when it is about to run; a failure or a model
-  refusal stops the plan and says so; one-click stop; live spend, a spend cap and an estimate before
-  starting.
-- **Select / skip per finding** for phases 4 and 5, so fifty findings do not mean fifty clicks.
-- **"Next run"** next to "Last run" on each phase, showing the model it would use.
-- **Refusals:** detect when a model refuses a phase and offer to retry it on another profile (for
-  example a local model reserved for validation and exploitation).
-- **Spend cap with a hard and a soft limit:** warn on repeated attempts at the same step, not just on
-  total spend; a hard limit blocks any new job once the plan's cap is reached; a soft limit stops the
-  *next* step but lets the job already running finish, instead of leaving it half-done.
-- Smaller: "done" chips in the matrix open their job; going back from a job returns to the Journey;
-  the Jobs tab becomes a debug view.
+- **One engine for "launch 1 → 3" and "automate 4 · 5":** ordered steps, each checked when it is about
+  to run; a failure or a model refusal stops the plan and says so; one-click stop.
+- **Review a new commit** within the same audit: see which findings the change touched and revalidate
+  only those.
+- Select or skip findings, "Next run" with the model it would use, retry a refusal on another profile.
+- Soft and hard spend caps, a local Ollama model's setup step.
 
-## v2 — Projects
+## v1.9 — Review of changes
 
-- Several audits side by side, each in its own CodeCome workspace, with a history: name, date,
-  phase, findings and cost per project, and a project selector on the home page.
-- A safe inventory of uploaded code (what would be built or executed, secrets, text aimed at the
-  agent) shown before phase 1 can run.
-- An executive presentation view of the report - the same findings, read as a deck, not a technical
-  document - downloadable as a slide deck.
-- A configurable template for the PDF report: cover page, logo, document fields (version, auditor,
-  client, date, confidentiality marking) - also downloadable as .docx with the same template, for
-  hand-editing before handing it to a client.
-- Parallel runs with several workers and caps (sandbox resources, API rate limits, spend).
+- **GitHub** for your own branches: review a pull request, send code scanning alerts, one comment.
+- **Tickets** for confirmed findings (GitHub, then GitLab and Jira).
+- **Verify the fix:** run the same exploit again against the new code.
+
+## v2 — Projects, each in its own box
+
+- **Isolation first:** keys behind a proxy, each phase with its own user and rootless Docker.
+- Several audits side by side with a history, groups and administrators per project.
+- A safe inventory of uploaded code before phase 1 can run.
+- Parallel runs with several workers and caps.
 
 ## Later
 
+- Importing SARIF from other tools, so that an audit can build on their results.
+- An executive view of the report as a slide deck, and a template for the PDF and .docx report.
 - Other distributions (dnf) and a Docker Compose install.
 - Section 4 of "How it works" (the web's own architecture and security boundaries).
-- If CodeCome adds detection signatures as a phase of its own, v1.4's web-side generation steps
+- If CodeCome adds detection signatures as a phase of its own, v1.5's web-side generation steps
   aside in favour of it.

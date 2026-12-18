@@ -176,10 +176,22 @@ class Ledger:
                 best = r
         return best
 
+    def file_prices(self) -> dict[str, dict]:
+        """The latest figures of each model in prices.json, as the worker loaded them."""
+        if not self.path.exists():
+            return {}
+        try:
+            with self._conn() as c:
+                listed = self._prices(c)
+        except sqlite3.OperationalError:
+            return {}
+        return {m: {k: rows[-1][k] for k in ("input", "output", "cache_read", "cache_write")}
+                for m, rows in listed.items()}
+
     def usage(self, *, project: str | None = None, since: float | None = None, until: float | None = None,
               group: str = "phase", real: bool = False, price_as: str | None = None,
               include_synthetic: bool = False, job_ids: list[int] | None = None,
-              local_ids: frozenset[str] | set[str] = frozenset()) -> dict:
+              local_ids: frozenset[str] | set[str] = frozenset(), prices: dict | None = None) -> dict:
         """Totals and groups. Mock steps are excluded unless asked; `real` also drops local models.
         `price_as` prices every step as if it ran on that model (the "and with another model?" question).
         `local_ids`: opencode provider ids that Settings knows to be on this network."""
@@ -202,18 +214,20 @@ class Ledger:
         try:
             with self._conn() as c:
                 rows = c.execute(sql, args).fetchall()
-                prices = self._prices(c)
+                listed = self._prices(c)
         except sqlite3.OperationalError:
             return self._empty(group)  # file exists but the worker has not created the tables yet
         groups: dict[str, dict] = {}
         total = self._bucket()
         for r in rows:
-            local = is_local(r["provider"]) or r["provider"] in local_ids
+            # A price set in Settings wins over prices.json, and a model with one is paid even on this network.
+            own = prices.get((r["provider"], r["model"])) if prices and not price_as else None
+            local = own is None and (is_local(r["provider"]) or r["provider"] in local_ids)
             if real and local and not price_as:
                 continue
             key = {"phase": r["phase"], "day": _day(r["ts"]), "model": r["model"] or "?",
                    "user": r["user"], "project": r["project"]}[group]
-            cost, uncached, priced = self._cost(r, prices, price_as, local)
+            cost, uncached, priced = self._cost(r, listed, price_as, local, own)
             for b in (groups.setdefault(key, self._bucket()), total):
                 b["steps"] += 1
                 for col in TOKEN_COLS:
@@ -232,11 +246,11 @@ class Ledger:
                 "groups": [{"key": k, **v} for k, v in sorted(groups.items())]}
 
     @staticmethod
-    def _cost(r, prices, price_as, local) -> tuple[float, float, bool]:
+    def _cost(r, listed, price_as, local, own=None) -> tuple[float, float, bool]:
         """(cost, cost if nothing had been cached, priced?)."""
         if local and not price_as:
             return 0.0, 0.0, True  # real tokens, zero money
-        p = Ledger._price_at(prices, price_as or r["model"], _day(r["ts"]))
+        p = own or Ledger._price_at(listed, price_as or r["model"], _day(r["ts"]))
         if not p:
             return 0.0, 0.0, False
         # Reasoning tokens are billed as output.

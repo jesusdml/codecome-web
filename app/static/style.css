@@ -652,3 +652,7 @@
   @media (pointer:coarse) { .touchonly { display:block; } }
   .userprofile { display:inline-flex; align-items:center; gap:6px; }
   .userprofile select { max-width:200px; }
+
+/* Price fields: short numbers, each with its label beside it. */
+.numrow label { display:inline-flex; align-items:center; gap:6px; }
+.numrow input[type=number] { width:8em; font:14px/1.4 var(--sans); color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }

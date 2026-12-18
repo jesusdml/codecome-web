@@ -66,5 +66,9 @@ FastAPI (MIT), Uvicorn (BSD-3-Clause), PyYAML (MIT), markdown-it-py (MIT),
 yara-python (Apache-2.0; its wheels include libyara, BSD-3-Clause), and their
 dependencies.
 
+The list of CWEs of each OWASP Top 10:2025 category (app/owasp.py) comes from
+https://top10.owasp.org/2025/, (c) 2021-2025 OWASP Top 10 Team, Creative
+Commons Attribution 3.0 Unported.
+
 System tools used at run time: GnuPG (archives), OpenSSL (local HTTPS CA),
 Docker (through CodeCome), all installed from the operating system.

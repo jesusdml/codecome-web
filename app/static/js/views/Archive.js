@@ -5,7 +5,7 @@ import { Icon } from "/static/js/components/Icon.js";
 import { api, post, del, follow } from "/static/js/api.js";
 import { t, errText } from "/static/js/i18n.js";
 import { usePoll } from "/static/js/poll.js";
-import { STATUSES, chip } from "/static/js/format.js";
+import { STATUSES, chip, usd } from "/static/js/format.js";
 import { PageHero } from "/static/js/components/PageHero.js";
 import { modelIdLabel } from "/static/js/profiles.js";
 import { RescuedModels } from "/static/js/components/RescuedModels.js";
@@ -147,7 +147,7 @@ export function Archive() {
         <td class="small">${t("archive.files", { n: a.files ?? "?" })} · ${size(a.bytes)}
           <div class="mut">${t("archive.encrypted", { size: size(a.size) })}</div></td>
         <td class="mono small">${a.tokens == null ? "—" : fmtTokens(a.tokens)}</td>
-        <td class="mono small">${a.cost_usd == null ? "—" : "$" + a.cost_usd.toFixed(2)}
+        <td class="mono small">${a.cost_usd == null ? "—" : usd(a.cost_usd)}
           ${a.models && a.models.length ? html`<div class="mut models">${a.models.map(m => html`<div>${m.includes("/") ? m : modelIdLabel(m)}</div>`)}</div>` : null}</td>
         <td class="actions">${d.can_rescue && html`<button class="btn small primary" disabled=${!d.workspace_empty}
             title=${d.workspace_empty ? t("rescue.hint_short") : t("rescue.not_empty")} onClick=${() => setRescuing(a)}>
@@ -158,6 +158,7 @@ export function Archive() {
             <${Icon} name="trash" /></button>`}</td>
       </tr>`)}
     </table></div></div>
+    <p class="small mut">${t("cost.estimate_note")}</p>
     ${d.can_rescue && !d.workspace_empty && html`<p class="small c-warn">${t("rescue.not_empty")}</p>`}
     ${rescuing && html`<${RescueDialog} a=${rescuing} onClose=${done => { setRescuing(null); if (done && reload) reload(); }} />`}
     ${deleting && html`<${DeleteDialog} a=${deleting} onClose=${done => { setDeleting(null); if (done && reload) reload(); }} />`}

@@ -98,3 +98,10 @@ def test_links_in_the_code_are_not_followed_and_big_files_are_counted(ws, tmp_pa
     (ws[1] / "big.bin").write_bytes(b"x" * 100)
     r = run(ws, GOOD)
     assert r["status"] == "tested" and r["clean_files"] == 1 and r["skipped_files"] == 1
+
+
+def test_the_whole_check_has_a_time_budget(ws, monkeypatch):
+    monkeypatch.setattr(yaracheck, "BUDGET_S", 0)
+    with pytest.raises(RuleError) as e:
+        run(ws, GOOD)
+    assert e.value.code == "yara_too_slow"

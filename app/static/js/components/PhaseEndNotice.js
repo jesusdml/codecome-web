@@ -46,6 +46,7 @@ export function PhaseEndNotice({ p, title, nextTitle, isLast }) {
         <b>${t("notice.ok_title", { title })}</b>
         <div class="small">${t("notice.ok_stats", { time: secs(detail.elapsed || 0), cost: usd(detail.cost || 0),
           n: produced == null ? "—" : produced })}</div>
+        <div class="small mut">${t("cost.estimate_note")}</div>
         ${!!detail.unpriced_steps && html`<div class="small">${t("dash.unpriced", { n: detail.unpriced_steps })}</div>`}
         ${isLast ? html`<div class="small">${t("hero.done")}</div>`
           : nextTitle && html`<div class="small">${t("notice.ok_next", { next: nextTitle })}</div>`}

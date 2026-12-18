@@ -119,7 +119,7 @@ def clean_name(raw: str, limits: Limits) -> tuple[str, ...]:
     for p in parts:
         if p == ".." or len(p.encode("utf-8", "surrogateescape")) > limits.max_component or any(ord(c) < 32 for c in p):
             raise ExtractError("bad_name", repr(raw[:200]))
-        if p in _VCS_METADATA:
+        if p.casefold() in _VCS_METADATA:  # `.GIT` is `.git` on some filesystems
             raise ExtractError("vcs_metadata", repr(raw[:200]))
     return parts
 

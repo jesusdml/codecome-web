@@ -35,10 +35,20 @@ class DiscoveryError(Exception):
         self.detail = detail  # HTTP status + the endpoint's own message, for the job log (never the key)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib repeats the request's headers, the API key among them, to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None  # the 3xx comes out as the HTTP error it is
+
+
+_open = urllib.request.build_opener(_NoRedirect).open
+
+
 def _get_json(url: str, headers: dict) -> dict:
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+        with _open(req, timeout=TIMEOUT_S) as r:
             body = r.read(MAX_BODY + 1)
     except urllib.error.HTTPError as e:
         code = "discover_unauthorized" if e.code in (401, 403) else "discover_http_error"

@@ -26,7 +26,7 @@ fixed. The other screenshots use invented demo data.
 - **Providers and profiles** — a *Provider* is a connection (local/OpenAI-compatible such as Ollama,
   or Anthropic) with its own list of models, which it can discover by itself; a *profile* is your own
   mix of those models, phase by phase. API keys are write-only and need no restart.
-- **Findings, Report, Jobs** — read-only views. The report and each finding render CodeCome's
+- **Findings, Report, Jobs** — read-only views. The findings download as SARIF. The report and each finding render CodeCome's
   Markdown safely, print to PDF and download as Markdown; the report ends with the web's own record of
   who ran each phase, when and with which model. Exploit recordings play in a built-in
   terminal player and print as frames.
@@ -36,7 +36,7 @@ fixed. The other screenshots use invented demo data.
 - **"Assume"** — accept a finding without validating or exploiting it, with a required reason that
   goes into the report.
 - **Costs** — tokens, cache savings, machine time and cost per phase, read from opencode's transcripts
-  and priced from `config/prices.json`.
+  and priced from `config/prices.json` or the prices set in Settings. An estimate.
 - **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, sandbox, job history
   and usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
   as it was, costs included. The sandbox's containers and images, and the volumes they used, are
@@ -125,7 +125,10 @@ It goes step by step and asks before anything that downloads or changes the syst
 
 1. **CodeCome** — where it is; if it is missing, it offers to clone it (pinned to the commit this
    release was tested against) and run its own setup. CodeCome's setup downloads CodeQL (~400 MB):
-   asked first, and it can be skipped and added later.
+   asked first, and it can be skipped and added later. CodeQL is GitHub's, under
+   [its own terms](https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md): without a paid
+   GitHub licence it is meant for open-source code, among a few other uses; read them before auditing
+   private code with it.
 2. Where CodeCome Web, its data and the archives go (default `/opt/codecome-web`; a path under
    `/home` works too), and which users run the services (new ones are created by default).
 3. **System packages and Docker**, then **opencode** if it is missing (installed for the worker).

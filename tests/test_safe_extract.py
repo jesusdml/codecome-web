@@ -189,7 +189,7 @@ def test_vcs_metadata_refused_tar(tmp_path, name):
     fails("vcs_metadata", make_tgz(tmp_path / "a.tgz", [reg("proj/ok"), reg(name)]), tmp_path)
 
 
-@pytest.mark.parametrize("name", [".git/config", ".hg/hgrc"])
+@pytest.mark.parametrize("name", [".git/config", ".hg/hgrc", "proj/.GIT/config", ".Hg/hgrc"])
 def test_vcs_metadata_refused_zip(tmp_path, name):
     fails("vcs_metadata", raw_zip(tmp_path / "a.zip", [("ok", b"1", 0o100644), (name, b"2", 0o100644)]), tmp_path)
 

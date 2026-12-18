@@ -89,6 +89,21 @@ function dayMismatch(d) {
   return d.generated_day === local || d.generated_day === utc ? null : { said: d.generated_day, real: local };
 }
 
+function Owasp({ data }) {
+  if (!data) return null;
+  const list = (found) => found.length
+    ? found.map(f => html`<a class="mono" href=${`#/finding/${f.id}`} title=${f.title}>${f.id}</a> `)
+    : html`<span class="mut">${t("owasp.none")}</span>`;
+  return html`<section class="learn">
+    <h3>${t("owasp.title", { edition: data.edition })}</h3>
+    <p class="small mut">${t("owasp.note")}</p>
+    <table><tbody><tr><th>${t("owasp.col_category")}</th><th>${t("owasp.col_findings")}</th></tr>
+      ${data.categories.map(c => html`<tr><td><span class="mono">${c.code}</span> ${c.name}</td><td>${list(c.findings)}</td></tr>`)}
+      ${data.unmapped.length > 0 && html`<tr><td>${t("owasp.unmapped")}</td><td>${list(data.unmapped)}</td></tr>`}
+    </tbody></table>
+  </section>`;
+}
+
 export function Report() {
   const { data: d, error } = usePoll(() => api("/api/report"), 15000);
   if (error && !d) {
@@ -105,7 +120,8 @@ export function Report() {
     <${PageHero} cls="noprint" eyebrow=${t("report.title")} title=${d.project || t("report.title")}
       lede=${html`${t("report.generated", { when, size: kb(d.size) })}<br /><span class="small">${t("report.untrusted")}</span>`}
       actions=${html`<button class="btn primary" onClick=${() => window.print()}><${Icon} name="download" /> ${t("report.pdf")}</button>
-        <a class="btn ondark" href="/api/report.md" download><${Icon} name="download" /> ${t("report.md")}</a>`}
+        <a class="btn ondark" href="/api/report.md" download><${Icon} name="download" /> ${t("report.md")}</a>
+        <a class="btn ondark" href="/api/findings.sarif" download title=${t("findings.sarif_hint")}><${Icon} name="download" /> ${t("findings.sarif")}</a>`}
       term=${{ title: "~/codecome — reports", cmd: "cat itemdb/reports/report.md",
         lines: [["# CodeCome Report", "tc-dim"], [kb(d.size), "cmd"], [`recordings: ${(d.casts || d.recordings || []).length}`, "tc-blue"],
                 [`assumed: ${Object.keys(d.assumed || {}).length}`, "tc-yellow"]] }} />
@@ -118,6 +134,7 @@ export function Report() {
         <div class="why">${a.reason}</div></div>`)}
     </section>`}
     <${Markdown} tree=${d.tree} recs=${d.recordings} casts=${d.casts} />
+    <${Owasp} data=${d.owasp} />
     <${RunRecord} rows=${d.run_record} />
   </article>`;
 }

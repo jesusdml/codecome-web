@@ -23,8 +23,8 @@ function Kpis({ usage, jobs, matrix }) {
   const live = matrix.filter(r => !r.discarded);
   const proven = live.filter(r => r.status === "CONFIRMED" || r.status === "EXPLOITED").length;
   const tiles = [
-    ["dash.cost", usd(tot.cost), tot.unpriced_steps ? t("dash.unpriced", { n: tot.unpriced_steps })
-      : t("dash.uncached", { v: usd(tot.cost_uncached) })],
+    ["dash.cost", usd(tot.cost), (tot.unpriced_steps ? t("dash.unpriced", { n: tot.unpriced_steps })
+      : t("dash.uncached", { v: usd(tot.cost_uncached) }))],
     noMoney ? ["dash.tk.cache_read", num(tot.tokens.cache_read || 0), t("dash.cache_tokens_hint")]
       : ["dash.saved", Math.round(saved * 100) + "%", t("dash.saved_hint")],
     ["dash.tokens", num(sumTk(tot.tokens)), t("dash.steps", { n: tot.steps })],
@@ -32,7 +32,8 @@ function Kpis({ usage, jobs, matrix }) {
     ["dash.findings", `${proven} / ${live.length}`, t("dash.findings_hint")],
   ];
   return html`<div class="kpis">${tiles.map(([k, v, s]) => html`<div class="kpi">
-    <div class="k">${t(k)}</div><div class="v">${v}</div><div class="s">${s}</div></div>`)}</div>`;
+    <div class="k">${t(k)}</div><div class="v">${v}</div><div class="s">${s}</div></div>`)}</div>
+    <p class="small mut">${t("cost.estimate_note")}</p>`;
 }
 
 function TokensByPhase({ usage }) {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import statistics
 import time
+import stat
 from pathlib import Path
 
 import yaml
@@ -208,9 +209,12 @@ def build_phase(key: str, *, root: Path, jobs: list[dict]) -> dict | None:
         for pat in n.artifacts + ((n.summary,) if n.summary else ()):
             for f in root.glob(pat.replace(phases.FINDING, "CC-*")):
                 # glob follows a linked folder on the way, which would list files from outside
-                if f.is_file() and not f.is_symlink() and f.parent.resolve().is_relative_to(root):
+                try:
+                    st = f.lstat()  # one look, not following links: nothing can be swapped in between
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and f.parent.resolve().is_relative_to(root):
                     rel = f.relative_to(root).as_posix()
-                    st = f.stat()
                     files[rel] = {"path": rel, "kind": artifact_kind(rel), "size": st.st_size, "mtime": st.st_mtime}
     return {"key": step or key, "phase": key, "action": ph.action, "card": ph.card, "scope": {"kind": ph.scope},
             "steps": [{"key": n.key, "needs": list(n.needs), "artifacts": list(n.artifacts),

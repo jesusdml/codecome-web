@@ -165,6 +165,7 @@ codecome_venv() {
   local codeql_env=()
   if grep -q "codeql.py install" "$CODECOME/Makefile" 2>/dev/null && ! ls "$CODECOME"/.tools/codeql/*/current/codeql >/dev/null 2>&1; then
     warn "CodeCome's setup downloads CodeQL (about 400 MB; it can take a long time on a slow connection)."
+    echo "    CodeQL has its own licence (GitHub): check it before analysing code that is not open source."
     if [ "$INSTALL_CODEQL" = 1 ] || { [ "$YES" != 1 ] && confirm "Download CodeQL now?" y; }; then
       :
     else

@@ -165,7 +165,7 @@ function LockNotice() {
 }
 
 // Read only: what each model of the provider is and what it will get. Changing anything is under Edit.
-function ModelSpecList({ provider, active }) {
+function ModelSpecList({ provider, active, listed }) {
   const models = Object.entries(provider.models || {});
   if (!models.length) return html`<p class="small mut">${t("providers.model_none")}</p>`;
   const phasesOf = name => active ? Object.entries(active.phase_models || {})
@@ -177,6 +177,9 @@ function ModelSpecList({ provider, active }) {
         <span class=${"dot " + (m.enabled ? "on" : "off")} aria-hidden="true"></span>
         <b>${m.label}</b> <span class="mono small mut">${name}</span>
         ${!m.enabled && html`<span class="tag">${t("providers.tag_off")}</span>`}
+        ${provider.kind !== "mock" && (m.price ? html`<span class="tag">${t("providers.tag_price_set")}</span>`
+          : (listed || {})[name] ? html`<span class="tag">${t("providers.tag_price_file")}</span>`
+          : provider.kind === "anthropic" && html`<span class="tag warn">${t("providers.tag_no_price")}</span>`)}
         ${ph.length > 0 && html`<span class="tag lock">${t("providers.used_by_active", { phases: ph.join(", ") })}</span>`}
         ${local && !m.context && html`<span class="tag warn" title=${t("providers.hint_default_ctx")}>${t("providers.tag_default_ctx")}</span>`}
         ${local && html`<span class="small mut">${t("providers.col_context")} <b>${tok(m.context || 65536)}</b> <span class="mono">${(m.context || 65536).toLocaleString(lang)}</span></span>
@@ -194,9 +197,20 @@ const CTX_CHIPS = [65536, 131072, 262144, 1048576], OUT_CHIPS = [4096, 8192, 163
 const JSON_H = { "Content-Type": "application/json" };
 const modelUrl = id => `/api/settings/providers/${encodeURIComponent(id)}/models`;
 const draftOf = p => Object.fromEntries(Object.entries(p.models || {}).map(([n, m]) =>
-  [n, { label: m.label, enabled: !!m.enabled, context: m.context || null, output: m.output || null }]));
+  [n, { label: m.label, enabled: !!m.enabled, context: m.context || null, output: m.output || null, price: m.price || null }]));
+const PRICE_KEYS = ["input", "output", "cache_read", "cache_write"];
+const priceLabels = () => ({ input: t("providers.price_input"), output: t("providers.price_output"),
+  cache_read: t("providers.price_cache_read"), cache_write: t("providers.price_cache_write") });
+// What the fields say: null = no price, undefined = half filled (input and output go together).
+const priceBody = price => {
+  const got = PRICE_KEYS.filter(k => price && price[k] !== "" && price[k] != null);
+  if (!got.length) return null;
+  if (!got.includes("input") || !got.includes("output")) return undefined;
+  return Object.fromEntries(got.map(k => [k, Number(price[k])]));
+};
 const sameModel = (a, b) => !!b && a.label === b.label && a.enabled === b.enabled
-  && (a.context || null) === (b.context || null) && (a.output || null) === (b.output || null);
+  && (a.context || null) === (b.context || null) && (a.output || null) === (b.output || null)
+  && JSON.stringify(priceBody(a.price)) === JSON.stringify(priceBody(b.price));
 
 function Chips({ values, current, onPick }) {
   return html`<span class="chips">${values.map(v => html`<button type="button" class=${"chipbtn" + (current === v ? " on" : "")} aria-pressed=${current === v}
@@ -255,7 +269,7 @@ function DiscoverModels({ provider, have, room, onAdd }) {
   </div>`;
 }
 
-function ProviderEditor({ provider: p, profiles, onClose, onReload }) {
+function ProviderEditor({ provider: p, profiles, listed, onClose, onReload }) {
   const local = p.kind === "local";
   const [baseConn, setBaseConn] = useState(() => ({ kind: p.kind, label: p.label, base_url: p.base_url || "", color: p.color }));
   const [conn, setConn] = useState(() => ({ kind: p.kind, label: p.label, base_url: p.base_url || "", color: p.color, api_key: "" }));
@@ -303,12 +317,12 @@ function ProviderEditor({ provider: p, profiles, onClose, onReload }) {
     if (!n) return;
     if (draft[n] && !draft[n]._removed) { setAddErr(t("providers.model_exists")); return; }
     if (draft[n]) set(n, { _removed: false, ...(nl ? { label: nl.slice(0, 60) } : {}) });
-    else setDraft(d => ({ ...d, [n]: { label: (nl || n).slice(0, 60), enabled: true, context: local && nc ? Number(nc) : null, output: null, _new: true } }));
+    else setDraft(d => ({ ...d, [n]: { label: (nl || n).slice(0, 60), enabled: true, context: local && nc ? Number(nc) : null, output: null, price: null, _new: true } }));
     setNn(""); setNl("");
   };
   const addFound = list => setDraft(d => {
     const x = { ...d };
-    for (const m of list) if (!x[m.id]) x[m.id] = { label: String(m.label || m.id).slice(0, 60), enabled: false, context: null, output: null, _new: true };
+    for (const m of list) if (!x[m.id]) x[m.id] = { label: String(m.label || m.id).slice(0, 60), enabled: false, context: null, output: null, price: null, _new: true };
     return x;
   });
   const save = async () => {
@@ -338,8 +352,11 @@ function ProviderEditor({ provider: p, profiles, onClose, onReload }) {
             const was = nb[n] || {}, body = { name: n, label: m.label, enabled: m.enabled };
             if (m.context && m.context !== was.context) body.context = m.context;
             if (m.output && m.output !== was.output) body.output = m.output;
+            const price = priceBody(m.price);
+            if (price === undefined) { out[n] = { err: t("providers.price_incomplete") }; continue; }
+            if (JSON.stringify(price) !== JSON.stringify(priceBody(was.price))) body.price = price;
             await api(modelUrl(p.id), { method: "PUT", headers: JSON_H, body: JSON.stringify(body) });
-            nb[n] = { label: m.label, enabled: m.enabled, context: m.context || null, output: m.output || null };
+            nb[n] = { label: m.label, enabled: m.enabled, context: m.context || null, output: m.output || null, price };
             nd[n] = { ...nb[n] }; out[n] = { ok: m._new ? "added" : "saved" };
           }
         } catch (x) { out[n] = { err: x.message }; }
@@ -383,6 +400,16 @@ function ProviderEditor({ provider: p, profiles, onClose, onReload }) {
         <span class="small mut">${t("providers.tokens_eq", { v: tok(out.value) })}${wasOf(n, "output", 4096) != null ? " · " + t("providers.was", { v: tok(wasOf(n, "output", 4096)) }) : ""}${out.capped ? " " + t("providers.output_capped", { set: tok(out.set) }) : ""}</span>
         <${Chips} values=${OUT_CHIPS} current=${m.output || 4096} onPick=${v => set(n, { output: v })} />
       </div></div>`}
+      ${p.kind !== "mock" && html`<div class="hfield"><div class="hhead"><span class="small">${t("providers.price")}</span>
+        <${Help} text=${t("providers.help_price")} /></div>
+      <div class="adjrow numrow">
+        ${PRICE_KEYS.map(k => html`<label class="small" key=${k}>${priceLabels()[k]}
+          <input type="number" min="0" max="1000" step="any" value=${m.price && m.price[k] != null ? m.price[k] : ""}
+            placeholder=${(listed || {})[n] && priceBody(m.price) === null ? String(listed[n][k]) : ""}
+            onInput=${e => set(n, { price: { ...(m.price || {}), [k]: e.target.value } })} /></label>`)}
+        ${priceBody(m.price) !== null && html`<button type="button" class="btn small" onClick=${() => set(n, { price: null })}>${t("providers.price_remove")}</button>`}
+      </div>
+      ${(listed || {})[n] && html`<p class="small mut">${t("providers.price_from_file")}</p>`}</div>`}
       <div><button type="button" class="btn small danger outline" onClick=${() => remove(n)}>${t("providers.model_remove")}</button></div>
     </div>`;
   };
@@ -518,7 +545,7 @@ function ProvidersCard({ d, onDone }) {
             ${p.kind === "mock" ? html`<span>${t("providers.mock_hint")}</span>` : html`<span>${p.api_key && p.api_key.set
               ? t("providers.api_key_set_short", { masked: p.api_key.masked }) : t("providers.api_key_none")}</span>`}
           </div>
-          <${ModelSpecList} provider=${p} active=${d.profiles.find(x => x.name === d.default_profile)} />
+          <${ModelSpecList} provider=${p} listed=${d.file_prices} active=${d.profiles.find(x => x.name === d.default_profile)} />
         </div>`}
       </div>`;
       })}
@@ -527,7 +554,7 @@ function ProvidersCard({ d, onDone }) {
     <button type="button" class="btn" onClick=${() => setAdding(true)}>${t("providers.add")}</button>
     ${adding && html`<${ProviderForm} onCancel=${close} onDone=${pid => { setAdding(false); setEditing({ id: pid }); onDone(); }} />`}
     ${editing && d.providers.filter(p => p.id === editing.id).map(p => html`<${ProviderEditor} key=${p.id} provider=${p}
-      profiles=${d.profiles} onClose=${close} onReload=${onDone} />`)}
+      profiles=${d.profiles} listed=${d.file_prices} onClose=${close} onReload=${onDone} />`)}
   </section>`;
 }
 

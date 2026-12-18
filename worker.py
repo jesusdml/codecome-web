@@ -120,7 +120,7 @@ if __name__ == "__main__":
     uploads.clear(DATA / "uploads", max_age=uploads.MAX_AGE_S)
     store = Path(os.environ.get("CODECOME_ARCHIVES", "/opt/codecome-archives"))
     def usage(job_ids):  # what an audit's jobs spent, with which models, and how many tokens (archive card)
-        total = ledger.usage(job_ids=job_ids)["total"]
+        total = ledger.usage(job_ids=job_ids, prices=providers.prices(), local_ids=providers.local_ids())["total"]
         ran = [providers.combo_name(s["provider"], s["model"])  # as Settings names them, kept with the archive
                for s in ledger.export_steps(job_ids) if s["model"] and not s["synthetic"]]
         return total["cost"], list(dict.fromkeys(ran)), sum(total["tokens"].values())

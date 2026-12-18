@@ -85,6 +85,28 @@ def _opencode_slug(provider_id: str) -> str:
     return s or "provider"
 
 
+PRICE_KEYS = ("input", "output", "cache_read", "cache_write")  # USD per million tokens
+PRICE_MAX = 1000
+_KEEP = object()
+
+
+def _price(value) -> dict | None:
+    """The four figures, or None. A cache figure left empty is charged as input: no discount is invented."""
+    if not isinstance(value, dict) or set(value) - set(PRICE_KEYS):
+        return None
+    ok = lambda v: type(v) in (int, float) and 0 <= v <= PRICE_MAX  # NaN fails too
+    if not (ok(value.get("input")) and ok(value.get("output"))):
+        return None
+    out = {"input": float(value["input"]), "output": float(value["output"])}
+    for key in ("cache_read", "cache_write"):
+        if value.get(key) is None:
+            continue
+        if not ok(value[key]):
+            return None
+        out[key] = float(value[key])
+    return out
+
+
 def _check_model(name, m, *, kind: str) -> dict:
     if not MODEL_NAME_RE.fullmatch(str(name)) or not isinstance(m, dict):
         raise ProviderError("providers_invalid", reason="model_name", name=str(name))
@@ -98,6 +120,8 @@ def _check_model(name, m, *, kind: str) -> dict:
     outp = m.get("output")  # same rule as the context: a bad value in the file is left out
     if kind == "local" and type(outp) is int and OUTPUT_MIN <= outp <= OUTPUT_MAX:
         out["output"] = outp
+    if kind != "mock" and (price := _price(m.get("price"))):  # every write goes through here: keep it
+        out["price"] = price
     return out
 
 
@@ -348,7 +372,7 @@ class Providers:
         return ["providers.json: opencode ids assigned"]
 
     def set_model(self, provider_id: str, model: str, *, label: str | None = None,
-                 enabled: bool = True, context: int | None = None, output: int | None = None) -> None:
+                 enabled: bool = True, context: int | None = None, output: int | None = None, price=_KEEP) -> None:
         """Add or edit one model entry under a provider (admin only, manual entry for now - auto
         discovery is a later step, docs/TODO.md)."""
         d = self._read()
@@ -372,6 +396,22 @@ class Providers:
         keep_out = output if output is not None else existing.get("output")  # omitted = keep
         if keep_out is not None:
             entry["output"] = keep_out
+        if price is _KEEP:
+            if "price" in existing:
+                entry["price"] = existing["price"]
+        elif price is not None:  # None removes it
+            if d["providers"][provider_id]["kind"] == "mock":
+                raise ProviderError("providers_invalid", reason="mock_readonly", name=provider_id)
+            if (checked := _price(price)) is None:
+                raise ProviderError("providers_invalid", reason="model_price", name=model)
+            # The cost is worked out per opencode id and model: two accounts behind one id cannot differ.
+            shared = d["providers"][provider_id].get("opencode_provider_id")
+            for other_id, other in d["providers"].items():
+                theirs = other["models"].get(model, {}).get("price")
+                if other_id != provider_id and shared and other.get("opencode_provider_id") == shared \
+                        and theirs and theirs != checked:
+                    raise ProviderError("price_conflict", model=model, other=other_id)
+            entry["price"] = checked
         d["providers"][provider_id]["models"][model] = entry
         clean = _validate(d)
         p = clean["providers"][provider_id]
@@ -379,6 +419,18 @@ class Providers:
             p["opencode_provider_id"] = self._register(clean, provider_id, base_url=p["base_url"],
                                                        label=p["label"], has_api_key=p["has_api_key"])
         self._write(clean)
+
+    def prices(self) -> dict[tuple[str, str], dict]:
+        """(opencode provider id, model) -> the four figures set in Settings."""
+        out: dict[tuple[str, str], dict] = {}
+        for _, p in sorted(self._read()["providers"].items()):
+            ocid = p.get("opencode_provider_id")
+            if not ocid or p["kind"] == "mock":
+                continue
+            for name, m in p["models"].items():
+                if price := m.get("price"):
+                    out.setdefault((ocid, name), {"cache_read": price["input"], "cache_write": price["input"], **price})
+        return out
 
     def remove_model(self, provider_id: str, model: str) -> bool:
         d = self._read()

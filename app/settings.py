@@ -31,9 +31,9 @@ class SettingsError(ValueError):
 
 def validate(data, *, profiles: set[str], langs: tuple[str, ...]) -> dict:
     """Everything is checked against closed lists; unknown keys are an error, not ignored."""
-    if not isinstance(data, dict) or set(data) - {"default_lang", "active_profile"}:
+    if not isinstance(data, dict) or set(data) - set(EMPTY):
         raise SettingsError("settings_invalid", reason="structure")
-    out = {"default_lang": None, "active_profile": None}
+    out = dict(EMPTY)
     ap = data.get("active_profile")
     if ap is not None:
         if ap not in profiles:
