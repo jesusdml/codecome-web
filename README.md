@@ -39,8 +39,11 @@ fixed. The other screenshots use invented demo data.
   and priced from `config/prices.json` or the prices set in Settings. An estimate.
 - **Archive** — encrypt the whole audit (code, notes, findings, evidence, reports, sandbox, job history
   and usage) into one file (GnuPG, AES-256), verify it, empty the workspace, and rescue it later exactly
-  as it was, costs included. The sandbox's containers and images, and the volumes they used, are
-  removed from Docker when the audit leaves.
+  as it was, costs included. The sandbox's containers and images, the volumes they used and the
+  build cache created or used during the audit are removed from Docker when the audit leaves (that cache
+  has no owner's label: whatever else was built on the host meanwhile loses its cache too). Only the
+  cache of Docker's built-in BuildKit is covered, and cache left by earlier versions needs one `docker builder
+  prune -a` by hand.
 - **Mock model** — a built-in fake model and a sample project, so the whole flow can be tried with no
   GPU, no API key and no cost. The sample's code can be downloaded, and people with a profile of their
   own choose at each launch: Mock, or a real audit of it.
@@ -75,7 +78,8 @@ fixed. The other screenshots use invented demo data.
   verified). With an older Python the installer stops at once.
 - That is all you need beforehand: the installer checks the rest and **offers** to set it up, asking
   before each step — CodeCome itself, [opencode](https://opencode.ai/) (every phase runs through it),
-  Docker (CodeCome's sandboxes) and CodeQL.
+  Docker with `docker compose` and `buildx` (CodeCome's sandboxes; on Debian 12 these two have to come
+  from Docker's own repository) and CodeQL.
 - For real audits: an API key (e.g. Anthropic) and/or a local model server (e.g. Ollama). The mock
   model needs neither.
   - **Going local-only?** Phases 1-3 (recon, hypotheses, counter-analysis) are mostly reading and

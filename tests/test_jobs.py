@@ -111,3 +111,30 @@ def test_existing_db_owned_by_someone_else_does_not_crash(tmp_path, monkeypatch)
     JobDB(p)
     monkeypatch.setattr(os, "chmod", lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
     JobDB(p)  # the second user cannot chmod and must not fail
+
+
+def _add(db, action, at, status="done"):
+    with db._conn() as c:
+        c.execute("INSERT INTO jobs (action,status,requested_by,created_at) VALUES (?,?,?,?)", (action, status, "u", at))
+
+
+def test_when_the_audit_began(db):
+    assert db.audit_started() is None
+    _add(db, "set_api_key", 5)
+    _add(db, "reset", 6)
+    assert db.audit_started() is None  # left over from before: they say nothing
+    _add(db, "phase-1", 20)
+    assert db.audit_started() == 20  # code put in by hand
+    _add(db, "upload", 8, "failed")
+    assert db.audit_started() == 20
+    _add(db, "upload", 30)
+    assert db.audit_started() == 30
+
+
+def test_after_a_rescue_the_audit_began_at_the_rescue(db):
+    _add(db, "upload", 10)
+    _add(db, "phase-1", 20)
+    db.tag_audit("demo-1", maintenance=True)  # archived
+    _add(db, "rescue", 1000)
+    db.untag_audit("demo-1")  # which brings the old upload back
+    assert db.audit_started() == 1000

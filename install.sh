@@ -334,6 +334,33 @@ if [ "$SKIP_DOCKER" = 0 ] && ! command -v docker >/dev/null; then
   fi
 fi
 
+# CodeCome's sandboxes are Compose projects, and distributions ship `docker compose` and its builder
+# apart from Docker itself. Without buildx, Compose falls back to the old builder, which keeps the
+# intermediate images with the audited code in them.
+apt_candidate() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*:\)\{0,1\}//p'; }
+
+docker_plugin() {  # docker_plugin NAME VERSION_REGEX PACKAGE...: the first package offering that version
+  local name=$1 want=$2 p; shift 2
+  docker "$name" version >/dev/null 2>&1 && return 0
+  for p in "$@"; do
+    [[ "$(apt_candidate "$p")" =~ $want ]] || continue
+    if confirm "Install '$p' (docker $name, needed by CodeCome's sandboxes)?" y; then
+      # --no-remove: never swap the Docker already there for another one to get a plugin
+      if DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-remove "$p"; then INSTALLED_PKGS+=("$p"); return 0; fi
+    fi
+    break
+  done
+  warn "'docker $name' is not available: install it, or the sandboxes will not work as they should."
+}
+
+if [ "$SKIP_DOCKER" = 0 ] && command -v docker >/dev/null \
+  && ! { docker compose version && docker buildx version; } >/dev/null 2>&1; then
+  apt-get update -q || warn "apt-get update failed: the package lists may be old."
+  # "-plugin": Docker's own repository. Debian 12's "docker-compose" is the old 1.x: not that one.
+  docker_plugin compose '^[2-9]' docker-compose-plugin docker-compose-v2 docker-compose
+  docker_plugin buildx '^[0-9]' docker-buildx-plugin docker-buildx
+fi
+
 # ---------------------------------------------------------------- 5. users, group, permissions
 step "5/9 Users, group and permissions"
 if ! getent group "$GROUP" >/dev/null; then groupadd --system "$GROUP"; CREATED_GROUPS+=("$GROUP"); say "group $GROUP created"; fi

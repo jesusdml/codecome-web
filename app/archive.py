@@ -261,6 +261,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
         if not store.is_dir() or not os.access(store, os.W_OK | os.X_OK):
             raise MaintError("archive_store_missing")
         project = project_name(root)
+        started = db.audit_started()  # asked now: below the jobs stop being the current audit's
         purge.stop(root, log)
         purge.reclaim(root, log)
         files = collect(root, log)
@@ -334,7 +335,7 @@ def make_archive_handler(root: Path, data: Path, store: Path, db: JobDB, usage=N
             set_empty(root / "codecome.yml")
         except (OSError, ProjectNameError) as e:
             log(f"could not clear the project name after archiving: {e}")
-        purge.audit_copies(root, data, [j["id"] for j in phase_jobs], log)  # all of it is in the archive
+        purge.audit_copies(root, data, [j["id"] for j in phase_jobs], log, since=started)  # all of it is in the archive
         log(f"workspace emptied: {removed} files removed")
         return {"archive": aid, "files": len(files), "bytes": total, "size": size}
 
@@ -398,7 +399,7 @@ def make_reset_handler(root: Path, db: JobDB, data: Path | None = None):
         tag = f"discarded-{time.strftime('%Y%m%d-%H%M%S')}"
         removed = empty_workspace(root)
         finished = [j["id"] for j in db.list_jobs(None) if j["status"] not in ("queued", "running")]
-        purge.audit_copies(root, data, finished, log)
+        purge.audit_copies(root, data, finished, log, since=db.audit_started())
         jobs = db.tag_audit(tag, maintenance=True)
         db.replace_marks([])
         try:  # no active project left to show (2026-11-30): never let this fail the reset itself

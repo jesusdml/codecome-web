@@ -9,12 +9,14 @@ opencode for other things."""
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -101,13 +103,13 @@ def opencode(root: Path, log: Callable[[str], None], base: Path | None = None) -
         _remove(base / "tool-output" / name)
 
 
-def _run_docker(args: list[str], data: bytes | None = None) -> str | None:
+def _run_docker(args: list[str], data: bytes | None = None, timeout: int = 120) -> str | None:
     """Output of `docker <args>`, or None if it could not be run or failed. `data` is piped to it."""
     exe = shutil.which("docker")
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, *args], capture_output=True, timeout=120,
+        r = subprocess.run([exe, *args], capture_output=True, timeout=timeout,
                            **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}))
     except (OSError, subprocess.SubprocessError):
         return None
@@ -349,9 +351,69 @@ def docker(root: Path, log: Callable[[str], None]) -> None:
         log(f"warning: {failed} Docker objects of the sandbox could not be removed")
 
 
-def audit_copies(root: Path, data: Path | None, job_ids, log: Callable[[str], None]) -> None:
-    """Never fails the archive or reset that asked: what cannot be removed is said in the job's output."""
+def _docker_time(text) -> float:
+    """"2026-01-31 10:20:30.123456789 +0000 UTC" as a timestamp."""
+    day, clock, offset = str(text).split()[:3]
+    whole, _, fraction = clock.partition(".")
+    at = datetime.strptime(f"{day} {whole} {offset}", "%Y-%m-%d %H:%M:%S %z").astimezone(timezone.utc)
+    return at.timestamp() + float(f"0.{fraction or 0}")
+
+
+def _cache_since(since: float) -> list[str] | None:
+    """Ids of the build cache records created OR used from `since` on, newest first (a record others
+    are built on can only go after them). Used: BuildKit refills the record of an earlier build's
+    context with the new code, under its old date. None if the list could not be had."""
+    # `system df` also measures every image and volume: slow on a well-used host
+    out = _run_docker(["system", "df", "-v", "--format", "{{json .}}"], timeout=600)
+    if out is None:
+        return None
+    try:
+        found = []
+        for r in json.loads(out).get("BuildCache") or []:
+            made = _docker_time(r["CreatedAt"])
+            used = _docker_time(r["LastUsedAt"]) if r.get("LastUsedAt") else made
+            if max(made, used) >= since:
+                found.append((made, str(r["ID"]).rstrip("*")))  # the CLI stars the ones in use
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return [record for _, record in sorted(found, reverse=True)]
+
+
+def build_cache(since: float, log: Callable[[str], None]) -> None:
+    """Removing a sandbox's image leaves Docker's build cache with copies of the audited code (the
+    build context and every COPY). Its records say nothing about who built them, so those created
+    or used since the audit began are removed, one by one: it is only a cache, so whatever else was built on
+    this host meanwhile is just built again next time. Records not touched since then stay."""
+    if not shutil.which("docker"):
+        return
+    found = _cache_since(since)
+    total = len(found or [])
+    while found:  # as long as each pass removes something
+        for record in found:
+            _run_docker(["builder", "prune", "-a", "-f", "--filter", f"id={record}"])
+        left = _cache_since(since)
+        stuck = left is not None and len(left) >= len(found)
+        found = left
+        if stuck:
+            break
+    if found is None:
+        log("warning: Docker's build cache could not be listed: it may keep copies of the code")
+        return
+    if found:
+        log(f"warning: {len(found)} build cache records could not be removed: they may keep copies of the code")
+    if total > len(found):
+        log(f"Docker build cache of this audit removed: {total - len(found)} records")
+
+
+def audit_copies(root: Path, data: Path | None, job_ids, log: Callable[[str], None],
+                 since: float | None = None) -> None:
+    """Never fails the archive or reset that asked: what cannot be removed is said in the job's output.
+    `since`: when the audit's code came in (None: unknown, the build cache is left alone and it is said)."""
     docker(root, log)  # first: containers mount the workspace and may still be writing in it
+    if since is not None:
+        build_cache(since, log)  # after the images that hold on to it
+    elif shutil.which("docker"):
+        log("when this audit began is not known: Docker's build cache was left as it is and may keep copies of the code")
     scratch(root, log)
     opencode(root, log)
     if data is not None:

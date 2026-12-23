@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 @jesusdml
 """What archive and reset remove from Docker: only the sandbox of this checkout."""
 import io
+import json
 import os
+import time
 import tarfile
 
 import pytest
@@ -203,3 +205,86 @@ def test_only_empty_folders_of_roots_at_the_top_go(tmp_path, monkeypatch):
     purge.mount_points(tmp_path, [].append)
     monkeypatch.undo()
     assert sorted(p.name for p in tmp_path.iterdir()) == [".git", "docs", "kept", "link", "src"]
+
+
+# ---------- the build cache keeps copies of the code (seen 2026-12-23) ----------
+def _stamp(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S.123456789 +0000 UTC", time.gmtime(t))
+
+
+class CacheDocker:
+    def __init__(self, records, parents=(), dead=()):
+        self.records, self.parents, self.dead, self.calls = dict(records), dict(parents), set(dead), []
+
+    def __call__(self, args, data=None, timeout=None):
+        self.calls.append(args)
+        if args[:2] == ["system", "df"]:
+            return json.dumps({"BuildCache": [{"ID": i, "CreatedAt": _stamp(t)} for i, t in self.records.items()]})
+        assert args[:4] == ["builder", "prune", "-a", "-f"] and args[4] == "--filter"  # never the whole cache
+        record = args[5].removeprefix("id=")
+        if record not in self.dead and not any(p == record and c in self.records for c, p in self.parents.items()):
+            self.records.pop(record, None)
+        return ""
+
+
+def _cache(monkeypatch, fake, since=1000.5):
+    monkeypatch.setattr(purge.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(purge, "_run_docker", fake)
+    out = []
+    purge.build_cache(since, out.append)
+    return out
+
+
+def test_only_the_cache_made_since_the_audit_began_goes(monkeypatch):
+    fake = CacheDocker({"old": 500, "context": 1001, "copy": 2000}, parents={"copy": "context"})
+    out = _cache(monkeypatch, fake)
+    assert list(fake.records) == ["old"]  # a parent goes once its child has gone
+    assert out == ["Docker build cache of this audit removed: 2 records"]
+
+
+def test_cache_that_stays_is_said(monkeypatch):
+    fake = CacheDocker({"a": 2000, "b": 2000}, dead={"b"})
+    out = _cache(monkeypatch, fake)
+    assert "1 build cache records could not be removed" in out[0] and out[1].endswith("removed: 1 records")
+
+
+@pytest.mark.parametrize("answer", [None, "", "[]", '{"BuildCache":[{"ID":"x","CreatedAt":"soon"}]}'])
+def test_an_unreadable_cache_list_is_a_warning_and_removes_nothing(monkeypatch, answer):
+    calls = []
+    out = _cache(monkeypatch, lambda args, data=None, timeout=None: calls.append(args) or answer)
+    assert [a[:2] for a in calls] == [["system", "df"]] and "could not be listed" in out[0]
+
+
+def test_an_empty_cache_is_silent(monkeypatch):
+    assert _cache(monkeypatch, CacheDocker({})) == []
+
+
+def test_a_long_chain_listed_parents_first_goes_in_one_pass(monkeypatch):
+    chain = {f"r{i}": 2000 + i for i in range(30)}  # as `system df` lists them: oldest first
+    fake = CacheDocker(chain, parents={f"r{i}": f"r{i - 1}" for i in range(1, 30)})
+    out = _cache(monkeypatch, fake)
+    assert not fake.records and out == ["Docker build cache of this audit removed: 30 records"]
+    assert sum(a[:2] == ["system", "df"] for a in fake.calls) == 2
+
+
+def test_an_unknown_start_is_said_and_no_cache_goes(tmp_path, monkeypatch):
+    calls, out = [], []
+    monkeypatch.setattr(purge.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(purge, "_run_docker", lambda args, data=None, timeout=None: calls.append(args) or "")
+    purge.audit_copies(tmp_path, None, [], out.append)
+    assert "was left as it is" in " ".join(out) and not [a for a in calls if a[0] in ("system", "builder")]
+
+
+def test_an_old_record_used_again_goes_too(monkeypatch):
+    """BuildKit refills an earlier build's context record with the new code and keeps its date."""
+    records = {"refilled": (100, 2000), "idle": (100, 200), "never-used": (100, None)}
+
+    def fake(args, data=None, timeout=None):
+        if args[:2] == ["system", "df"]:
+            return json.dumps({"BuildCache": [{"ID": i, "CreatedAt": _stamp(c), "LastUsedAt": _stamp(u) if u else ""}
+                                              for i, (c, u) in records.items()]})
+        records.pop(args[-1].removeprefix("id="))
+        return ""
+
+    _cache(monkeypatch, fake)
+    assert list(records) == ["idle", "never-used"]

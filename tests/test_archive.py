@@ -711,3 +711,14 @@ def test_a_new_upload_drops_an_orphan_sandbox_only(ws, tmp_path, audit_in_place)
            secrets_dir=data / "secrets").run(db.claim_next(data / "logs"))
     assert db.get(jid)["status"] == "done", db.get(jid)
     assert (root / "sandbox/docker-compose.yml").exists() is audit_in_place
+
+
+@pytest.mark.parametrize("leave", [run_archive, lambda root, data, store, db: run_reset(root, data, db)])
+def test_leaving_removes_the_build_cache_made_since_the_audit_began(ws, monkeypatch, leave):
+    from app import purge
+    root, data, store, db, jid = ws
+    asked = []
+    monkeypatch.setattr(purge, "build_cache", lambda since, log: asked.append(since))
+    began = db.get(jid)["created_at"]
+    assert leave(root, data, store, db)["status"] == "done"
+    assert asked == [began]

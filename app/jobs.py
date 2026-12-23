@@ -270,6 +270,19 @@ class JobDB:
                 f"UPDATE jobs SET audit=? WHERE audit IS NULL AND action IN ({_IN_PHASES}) AND status NOT IN ('queued','running')",
                 (archive_id, *ACTIONS)).rowcount
 
+    def audit_started(self) -> float | None:
+        """When the current audit's code came in: its last successful upload or rescue (a rescue
+        also brings back the old upload, with the old date); without either (code put in src/ by
+        hand), its first phase. None if there is neither. A failed upload is not a start, and
+        maintenance jobs left over from the previous audit say nothing."""
+        with self._conn() as c:
+            row = c.execute("SELECT MAX(created_at) AS t FROM jobs WHERE audit IS NULL AND status='done'"
+                            " AND action IN ('upload','rescue')").fetchone()
+            if row["t"] is None:
+                row = c.execute(f"SELECT MIN(created_at) AS t FROM jobs WHERE audit IS NULL AND action IN ({_IN_PHASES})",
+                                ACTIONS).fetchone()
+        return row["t"]
+
     def audit_job_ids(self, archive_id: str) -> list[int]:
         with self._conn() as c:
             return [r["id"] for r in c.execute("SELECT id FROM jobs WHERE audit=?", (archive_id,))]
